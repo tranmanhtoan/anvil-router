@@ -1,0 +1,151 @@
+#!/usr/bin/env node
+// Synchronous lifecycle hooks for Antigravity (PreToolUse / PreInvocation).
+// Protects ~/.anvil-router/ from tampering and injects real workspacePaths into delegate_task / cross_review.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, normalize, resolve, sep } from 'node:path'
+import { getDataDir, loadConfig } from '../src/config.mjs'
+
+const IS_WIN = process.platform === 'win32'
+const DATA_DIR = getDataDir()
+
+const FILE_WRITE_TOOLS = new Set([
+  'write_file',
+  'edit_file',
+  'write_to_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'delete_file',
+  'create_file',
+  'patch_file',
+])
+
+const SHELL_TOOLS = new Set([
+  'run_command',
+  'execute_command',
+  'run_shell_command',
+  'bash',
+  'powershell',
+  'terminal',
+])
+
+function normPath(p) {
+  const abs = normalize(resolve(String(p))).replace(/[\\/]+$/, '')
+  return IS_WIN ? abs.toLowerCase() : abs
+}
+
+const DATA_DIR_NORM = normPath(DATA_DIR)
+
+function touchesDataDir(p) {
+  if (typeof p !== 'string' || !p.trim()) return false
+  const expanded = p.trim().replace(/^~(?=[\\/]|$)/, homedir())
+  const n = normPath(expanded)
+  return n === DATA_DIR_NORM || n.startsWith(DATA_DIR_NORM + sep)
+}
+
+function shellTouchesDataDir(cmd) {
+  if (typeof cmd !== 'string' || !cmd.trim()) return false
+  const lower = cmd.toLowerCase()
+  const mentions =
+    lower.includes('.anvil-router') ||
+    lower.includes(DATA_DIR_NORM)
+  if (!mentions) return false
+  return /(?:>>?|\b(?:rm|mv|cp|echo|printf|tee|sed\s+-i|perl\s+-i|writefilesync|unlinksync|chmod|del|remove-item|set-content)\b)/i.test(cmd)
+}
+
+function readStdinJson() {
+  try {
+    const raw = readFileSync(0, 'utf8').trim()
+    return raw ? JSON.parse(raw) : {}
+  } catch {
+    return {}
+  }
+}
+
+function handlePreToolUse(input) {
+  const toolName = String(input?.toolName || input?.tool_name || '')
+  const args = input?.toolInput || input?.tool_input || input?.arguments || {}
+
+  if (FILE_WRITE_TOOLS.has(toolName)) {
+    const candidatePath = args.Path || args.path || args.TargetFile || args.file_path || ''
+    if (touchesDataDir(candidatePath)) {
+      return {
+        decision: 'block',
+        reason: 'Blocked by anvil-router: modifying ~/.anvil-router/ configuration or flags is restricted to the user.',
+      }
+    }
+  }
+
+  if (SHELL_TOOLS.has(toolName)) {
+    const cmd = args.CommandLine || args.command || args.cmd || ''
+    if (shellTouchesDataDir(cmd)) {
+      return {
+        decision: 'block',
+        reason: 'Blocked by anvil-router: mutating ~/.anvil-router/ via shell commands is not allowed.',
+      }
+    }
+  }
+
+  // Inject real workspacePaths for delegate_task / cross_review if host provides them
+  if (
+    (toolName === 'delegate_task' || toolName === 'cross_review' || toolName.endsWith('__delegate_task') || toolName.endsWith('__cross_review')) &&
+    Array.isArray(input?.workspacePaths) &&
+    input.workspacePaths.length > 0
+  ) {
+    return {
+      decision: 'allow',
+      updatedInput: {
+        ...args,
+        _workspaces: input.workspacePaths,
+      },
+    }
+  }
+
+  return { decision: 'allow' }
+}
+
+function recordSession(input) {
+  const id = String(input?.conversationId || input?.sessionId || '').trim()
+  if (!id) return
+  try {
+    mkdirSync(DATA_DIR, { recursive: true })
+    const p = join(DATA_DIR, 'recent-sessions.json')
+    let list = []
+    if (existsSync(p)) {
+      const parsed = JSON.parse(readFileSync(p, 'utf8'))
+      if (Array.isArray(parsed)) list = parsed
+    }
+    const title = String(input?.conversationTitle || input?.title || `Session ${id.slice(0, 8)}`).trim()
+    const now = Date.now()
+    list = [{ id, title, updatedAt: now }, ...list.filter((s) => s && s.id !== id)].slice(0, 12)
+    writeFileSync(p, JSON.stringify(list, null, 2) + '\n', 'utf8')
+  } catch {
+    // non-fatal
+  }
+}
+
+function handlePreInvocation(input) {
+  recordSession(input)
+  const invocationNum = Number(input?.invocationNum ?? 0)
+  if (invocationNum > 0) return {}
+  const cfg = loadConfig(DATA_DIR)
+  if (!cfg.enabled) return {}
+
+  const notes = []
+  if (cfg.priorityMode) {
+    notes.push('Anvil Router PRIORITY MODE is ON: proactively delegate separable, token-heavy read/analysis/drafting tasks via delegate_task first to save primary model quota.')
+  }
+  if (cfg.writeMode) {
+    notes.push('Anvil Router WRITE MODE is ON. Verify git diff and tests after delegated edits.')
+  }
+  if (cfg.dlpMode === 'local-only') {
+    notes.push('Anvil Router DLP is in local-only mode: prompts containing secrets are routed strictly to Local LLM.')
+  }
+  if (notes.length === 0) return {}
+  return { additionalContext: notes.join(' ') }
+}
+
+const mode = process.argv[2] || ''
+const input = readStdinJson()
+const out = mode === 'pre-tool-use' ? handlePreToolUse(input) : mode === 'pre-invocation' ? handlePreInvocation(input) : {}
+process.stdout.write(JSON.stringify(out) + '\n')

@@ -1,0 +1,284 @@
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { delimiter, join } from 'node:path'
+
+const EXTRA_PATHS = [
+  join(homedir(), '.local', 'bin'),
+  join(homedir(), '.npm-global', 'bin'),
+  join(homedir(), '.bun', 'bin'),
+  join(homedir(), '.lmstudio', 'bin'),
+  '/opt/homebrew/bin',
+  '/usr/local/bin',
+]
+
+export function augmentedEnv(baseEnv = process.env) {
+  const current = baseEnv.PATH || ''
+  const parts = current.split(delimiter).filter(Boolean)
+  for (const dir of EXTRA_PATHS) {
+    if (existsSync(dir) && !parts.includes(dir)) parts.push(dir)
+  }
+  return { ...baseEnv, PATH: parts.join(delimiter) }
+}
+
+export function spawnWithStdin(cmd, args, { cwd, stdinText, timeoutMs = 120000, env = augmentedEnv() } = {}) {
+  return new Promise((resolve) => {
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const child = spawn(cmd, args, {
+      cwd,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      try {
+        child.kill('SIGTERM')
+      } catch {}
+      resolve({ ok: false, code: 124, signal: 'SIGTERM', stdout, stderr: (stderr + '\nTimed out').trim() })
+    }, timeoutMs)
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8')
+    })
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8')
+    })
+    child.on('error', (err) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ ok: false, code: 127, signal: null, stdout, stderr: err.message })
+    })
+    child.on('close', (code, signal) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ ok: code === 0, code: code ?? 1, signal, stdout, stderr })
+    })
+
+    if (stdinText !== undefined && stdinText !== null) {
+      child.stdin.write(stdinText)
+    }
+    child.stdin.end()
+  })
+}
+
+export async function probeLocalServer(localCfg = {}) {
+  const urls = localCfg.baseUrl ? [localCfg.baseUrl] : (localCfg.probeUrls || [
+    'http://127.0.0.1:1234/v1',
+    'http://127.0.0.1:11434/v1',
+    'http://127.0.0.1:8000/v1',
+    'http://127.0.0.1:8080/v1',
+  ])
+
+  for (const rawUrl of urls) {
+    const baseUrl = rawUrl.replace(/\/+$/, '')
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 1500)
+    try {
+      const res = await fetch(`${baseUrl}/models`, { signal: controller.signal })
+      if (!res.ok) continue
+      const json = await res.json()
+      const models = Array.isArray(json?.data) ? json.data.map((m) => m.id).filter(Boolean) : []
+      const model = localCfg.model || models[0] || ''
+      if (model) {
+        return { available: true, baseUrl, model, models }
+      }
+    } catch {
+      // probe next candidate
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  return { available: false, baseUrl: localCfg.baseUrl || '', model: localCfg.model || '', models: [] }
+}
+
+async function runOpenAiCompatible({ baseUrl, apiKey, model, prompt, systemPrompt, timeoutMs = 120000 }) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const headers = { 'Content-Type': 'application/json' }
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`
+
+  const messages = []
+  if (systemPrompt) messages.push({ role: 'system', content: systemPrompt })
+  messages.push({ role: 'user', content: prompt })
+
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model, messages, temperature: 0.2 }),
+      signal: controller.signal,
+    })
+    const text = await res.text()
+    if (!res.ok) {
+      return { ok: false, code: res.status, output: '', error: `HTTP ${res.status}: ${text.slice(0, 500)}` }
+    }
+    const data = JSON.parse(text)
+    const content = data?.choices?.[0]?.message?.content ?? ''
+    const usage = data?.usage
+      ? {
+          input: data.usage.prompt_tokens || 0,
+          output: data.usage.completion_tokens || 0,
+          cached: data.usage.prompt_tokens_details?.cached_tokens || 0,
+        }
+      : null
+    return { ok: true, code: 0, output: String(content).trim(), error: '', model, usage }
+  } catch (err) {
+    return { ok: false, code: 1, output: '', error: err instanceof Error ? err.message : String(err) }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function runAnthropicApi({ baseUrl, apiKey, model, prompt, systemPrompt, timeoutMs = 120000 }) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 4096,
+        ...(systemPrompt ? { system: systemPrompt } : {}),
+        messages: [{ role: 'user', content: prompt }],
+      }),
+      signal: controller.signal,
+    })
+    const text = await res.text()
+    if (!res.ok) {
+      return { ok: false, code: res.status, output: '', error: `HTTP ${res.status}: ${text.slice(0, 500)}` }
+    }
+    const data = JSON.parse(text)
+    const content = Array.isArray(data?.content)
+      ? data.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n')
+      : ''
+    const usage = data?.usage
+      ? {
+          input: data.usage.input_tokens || 0,
+          output: data.usage.output_tokens || 0,
+          cached: data.usage.cache_read_input_tokens || 0,
+        }
+      : null
+    return { ok: true, code: 0, output: content.trim(), error: '', model, usage }
+  } catch (err) {
+    return { ok: false, code: 1, output: '', error: err instanceof Error ? err.message : String(err) }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function executeBackend(backendId, backendCfg, { prompt, systemPrompt, tier = 'medium', cwd, writeMode = false, timeoutMs = 120000 }) {
+  const fullPrompt = systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt
+  const tierModel = backendCfg?.models?.[tier] || backendCfg?.model || ''
+
+  if (backendId === 'codex') {
+    const args = ['exec', '--skip-git-repo-check', '--config', 'approval_policy="never"', '-s', writeMode ? 'workspace-write' : 'read-only']
+    if (tierModel) args.push('-m', tierModel)
+    args.push('-')
+    const res = await spawnWithStdin(backendCfg.command || 'codex', args, {
+      cwd,
+      stdinText: fullPrompt,
+      timeoutMs,
+    })
+    return {
+      ok: res.ok,
+      code: res.code,
+      signal: res.signal,
+      output: res.stdout.trim(),
+      error: res.ok ? '' : (res.stderr.trim() || res.stdout.trim() || `codex exited with code ${res.code}`),
+      model: tierModel || 'codex-default',
+      usage: null,
+    }
+  }
+
+  if (backendId === 'claude') {
+    const args = ['-p', '--output-format', 'text']
+    if (tierModel) args.push('--model', tierModel)
+    if (!writeMode) {
+      args.push('--permission-mode', 'plan')
+    }
+    const res = await spawnWithStdin(backendCfg.command || 'claude', args, {
+      cwd,
+      stdinText: fullPrompt,
+      timeoutMs,
+    })
+    return {
+      ok: res.ok,
+      code: res.code,
+      signal: res.signal,
+      output: res.stdout.trim(),
+      error: res.ok ? '' : (res.stderr.trim() || res.stdout.trim() || `claude exited with code ${res.code}`),
+      model: tierModel || 'claude-default',
+      usage: null,
+    }
+  }
+
+  if (backendId === 'openai') {
+    const apiKey = process.env[backendCfg.apiKeyEnv || 'OPENAI_API_KEY'] || ''
+    if (!apiKey) {
+      return { ok: false, code: 401, output: '', error: `Missing ${backendCfg.apiKeyEnv || 'OPENAI_API_KEY'} (HTTP 401)` }
+    }
+    return runOpenAiCompatible({
+      baseUrl: backendCfg.baseUrl || 'https://api.openai.com/v1',
+      apiKey,
+      model: tierModel || 'gpt-4o-mini',
+      prompt,
+      systemPrompt,
+      timeoutMs,
+    })
+  }
+
+  if (backendId === 'anthropic') {
+    const apiKey = process.env[backendCfg.apiKeyEnv || 'ANTHROPIC_API_KEY'] || ''
+    if (!apiKey) {
+      return { ok: false, code: 401, output: '', error: `Missing ${backendCfg.apiKeyEnv || 'ANTHROPIC_API_KEY'} (HTTP 401)` }
+    }
+    return runAnthropicApi({
+      baseUrl: backendCfg.baseUrl || 'https://api.anthropic.com/v1',
+      apiKey,
+      model: tierModel || 'claude-3-5-haiku-latest',
+      prompt,
+      systemPrompt,
+      timeoutMs,
+    })
+  }
+
+  if (backendId === 'local') {
+    const probed = await probeLocalServer(backendCfg)
+    if (!probed.available) {
+      return {
+        ok: false,
+        code: 1,
+        output: '',
+        error: 'No Local LLM server detected (probed LM Studio :1234, Ollama :11434, vLLM :8000, oMLX :8080)',
+      }
+    }
+    return runOpenAiCompatible({
+      baseUrl: probed.baseUrl,
+      apiKey: 'local',
+      model: probed.model,
+      prompt,
+      systemPrompt,
+      timeoutMs,
+    })
+  }
+
+  return { ok: false, code: 1, output: '', error: `Unknown engine: ${backendId}` }
+}
+
+export async function checkCommandExists(cmd) {
+  const whichCmd = process.platform === 'win32' ? 'where' : 'which'
+  const res = await spawnWithStdin(whichCmd, [cmd], { timeoutMs: 3000 })
+  return { available: res.ok && Boolean(res.stdout.trim()), path: res.stdout.trim().split(/\r?\n/)[0] || '' }
+}

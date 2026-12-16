@@ -1,0 +1,938 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anvil Router</title>
+  <style>
+    :root {
+      --bg-app: var(--color-background-primary, #0b0e14);
+      --bg-card: var(--color-background-secondary, #131720);
+      --bg-elev: var(--color-background-tertiary, #1a202c);
+      --fg-1: var(--color-text-primary, #f1f5f9);
+      --fg-2: var(--color-text-secondary, #94a3b8);
+      --fg-3: var(--color-text-tertiary, #64748b);
+      --bd-1: var(--color-border-primary, rgba(255, 255, 255, 0.09));
+      --bd-2: var(--color-border-secondary, rgba(255, 255, 255, 0.05));
+      --blue: #38bdf8;
+      --indigo: #818cf8;
+      --green: #4ade80;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --purple: #c084fc;
+      --tab-active-bg: rgba(56, 189, 248, 0.16);
+      --tab-active-fg: #7dd3fc;
+      --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif);
+    }
+
+    :root[data-theme="light"] {
+      --bg-app: var(--color-background-primary, #f8fafc);
+      --bg-card: var(--color-background-secondary, #ffffff);
+      --bg-elev: var(--color-background-tertiary, #f1f5f9);
+      --fg-1: var(--color-text-primary, #0f172a);
+      --fg-2: var(--color-text-secondary, #475569);
+      --fg-3: var(--color-text-tertiary, #64748b);
+      --bd-1: var(--color-border-primary, rgba(15, 23, 42, 0.1));
+      --bd-2: var(--color-border-secondary, rgba(15, 23, 42, 0.05));
+      --blue: #0284c7;
+      --indigo: #4f46e5;
+      --green: #16a34a;
+      --amber: #d97706;
+      --red: #dc2626;
+      --purple: #9333ea;
+      --tab-active-bg: rgba(37, 99, 235, 0.12);
+      --tab-active-fg: #2563eb;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-app);
+      color: var(--fg-1);
+      font-family: var(--font);
+      font-size: 12.5px;
+      line-height: 1.4;
+      -webkit-font-smoothing: antialiased;
+    }
+    .tnum { font-variant-numeric: tabular-nums; }
+
+    .shell {
+      padding: 10px 12px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      max-width: 520px;
+      margin: 0 auto;
+    }
+
+    /* Compact Mode */
+    body.compact .hide-compact { display: none !important; }
+    body.compact .card { padding: 8px 10px; }
+
+    /* Top Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .brand { display: flex; align-items: center; gap: 7px; }
+    .title { font-size: 14.5px; font-weight: 700; letter-spacing: -0.015em; }
+    .topbar-right { display: flex; align-items: center; gap: 5px; }
+
+    .icon-btn {
+      height: 27px;
+      min-width: 27px;
+      padding: 0 6px;
+      border-radius: 7px;
+      border: 1px solid var(--bd-1);
+      background: var(--bg-card);
+      color: var(--fg-2);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 650;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+    .icon-btn:hover { background: var(--bg-elev); color: var(--fg-1); }
+    .icon-btn.active {
+      background: rgba(74, 222, 128, 0.12);
+      color: var(--green);
+      border-color: rgba(74, 222, 128, 0.45);
+    }
+    .icon-btn.active-blue {
+      background: var(--tab-active-bg);
+      color: var(--tab-active-fg);
+      border-color: rgba(56, 189, 248, 0.4);
+    }
+    .icon-btn.spin svg { animation: spin 0.7s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Card */
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--bd-1);
+      border-radius: 11px;
+      padding: 10px 12px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .card-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 650;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--fg-2);
+    }
+
+    .tip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      border: 1px solid var(--fg-3);
+      color: var(--fg-3);
+      font-size: 9.5px;
+      font-weight: 700;
+      cursor: help;
+    }
+
+    .session-select {
+      width: 100%;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--bd-1);
+      background: var(--bg-app);
+      color: var(--fg-1);
+      font-family: var(--font);
+      font-size: 12px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    .toast {
+      display: none;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: var(--bg-elev);
+      border: 1px solid var(--bd-1);
+      color: var(--fg-2);
+      font-size: 11.5px;
+    }
+    .toast.show { display: block; }
+
+    /* IDE / Plugin Manager Drawer */
+    .drawer { display: none; }
+    .drawer.open { display: block; }
+    .ide-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--bd-2);
+    }
+    .ide-row:last-child { border-bottom: 0; padding-bottom: 0; }
+    .ide-name { font-weight: 600; font-size: 12px; }
+    .ide-path { font-size: 10px; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+
+    /* Control Grid (Agent Router style) */
+    .master-pill {
+      border: 0;
+      background: transparent;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--green);
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+    .master-pill.off { color: var(--fg-3); }
+    .master-pill:hover { background: var(--bg-elev); }
+
+    .ctrl-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px 14px;
+      margin-bottom: 9px;
+    }
+    .ctrl-cell {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--bd-2);
+    }
+    .ctrl-cell-lbl {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 550;
+    }
+
+    .switch {
+      position: relative;
+      width: 34px;
+      height: 19px;
+      border-radius: 999px;
+      border: 1px solid var(--bd-1);
+      background: var(--bg-elev);
+      padding: 0;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 150ms ease;
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 13px;
+      height: 13px;
+      border-radius: 999px;
+      background: #ffffff;
+      transition: transform 150ms ease;
+    }
+    .switch[aria-checked="true"] { background: var(--green); border-color: var(--green); }
+    .switch[aria-checked="true"]::after { transform: translateX(15px); }
+    .switch.warn[aria-checked="true"] { background: var(--amber); border-color: var(--amber); }
+
+    /* Segmented DLP & Filter */
+    .seg-ctrl {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 3px;
+      padding: 3px;
+      border-radius: 8px;
+      background: var(--bg-elev);
+    }
+    .seg-opt {
+      border: 0;
+      background: transparent;
+      color: var(--fg-2);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 6px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .seg-opt[aria-pressed="true"] {
+      background: var(--tab-active-bg);
+      color: var(--tab-active-fg);
+    }
+
+    /* 2-Col Provider Quota Cards (Circular Rings) */
+    .provider-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+    .ring-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 6px;
+      flex-wrap: wrap;
+    }
+    .ring-metric {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .ring-svg { width: 18px; height: 18px; transform: rotate(-90deg); flex-shrink: 0; }
+    .ring-track { fill: none; stroke: var(--bd-1); stroke-width: 2.6; }
+    .ring-fill { fill: none; stroke-width: 2.6; stroke-linecap: round; }
+    .ring-num { font-size: 12.5px; font-weight: 700; line-height: 1.1; }
+    .ring-sub { font-size: 10px; color: var(--fg-3); line-height: 1.1; }
+
+    /* Antigravity Full-Width Strip */
+    .agy-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .agy-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .agy-lbl { font-weight: 650; font-size: 11.5px; color: var(--fg-2); }
+    .agy-sep { width: 1px; height: 18px; background: var(--bd-1); }
+
+    /* Per-Agent Routing */
+    .agent-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 0;
+      border-bottom: 1px solid var(--bd-2);
+    }
+    .agent-row:last-child { border-bottom: 0; padding-bottom: 0; }
+    .agent-left { display: flex; align-items: center; gap: 7px; }
+    .dot { width: 7px; height: 7px; border-radius: 2px; flex-shrink: 0; }
+    .agent-name { font-weight: 600; font-size: 12px; }
+    .agent-meta { font-size: 10.5px; color: var(--fg-3); }
+    .agent-actions { display: flex; align-items: center; gap: 6px; }
+
+    .mini-btn {
+      border: 1px solid var(--bd-1);
+      background: var(--bg-elev);
+      color: var(--fg-2);
+      border-radius: 6px;
+      padding: 2px 7px;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mini-btn:hover { color: var(--fg-1); border-color: var(--blue); }
+    .mini-btn.ok { color: var(--green); border-color: rgba(74, 222, 128, 0.35); background: rgba(74, 222, 128, 0.1); }
+    .mini-btn.primary { color: var(--blue); border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.12); }
+
+    /* Activity / Ledger */
+    .filter-pills { display: inline-flex; gap: 2px; background: var(--bg-elev); padding: 2px; border-radius: 7px; }
+    .f-pill {
+      border: 0;
+      background: transparent;
+      color: var(--fg-2);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 3px 7px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .f-pill.active { background: var(--tab-active-bg); color: var(--tab-active-fg); }
+
+    .act-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 0;
+      border-bottom: 1px solid var(--bd-2);
+      font-size: 11.5px;
+    }
+    .act-row:last-child { border-bottom: 0; }
+    .act-task { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); }
+    .pill { padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 600; flex-shrink: 0; }
+    .pill.ok { background: rgba(74, 222, 128, 0.14); color: var(--green); }
+    .pill.err { background: rgba(248, 113, 113, 0.14); color: var(--red); }
+    .empty { color: var(--fg-3); font-size: 11.5px; }
+  </style>
+</head>
+<body>
+  <div class="shell tnum">
+    <!-- Top Header: GitHub | IDE/Plugin Manager | VI/EN | Compact | Refresh -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="title">Anvil Router</span>
+      </div>
+      <div class="topbar-right">
+        <button id="btn-github" class="icon-btn" title="GitHub">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.93c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13v3.16c0 .31.21.66.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+        </button>
+        <button id="btn-plugins" class="icon-btn" title="Quản lý IDE & Plugin">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.5 2.5 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg>
+        </button>
+        <button id="btn-lang" class="icon-btn" title="Đổi ngôn ngữ VI / EN">VI</button>
+        <button id="btn-compact" class="icon-btn" title="Chế độ tinh gọn">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>
+          </svg>
+        </button>
+        <button id="btn-refresh" class="icon-btn" title="Làm mới">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <!-- IDE / Plugin Manager Drawer (toggled by Puzzle icon) -->
+    <section id="ide-drawer" class="card drawer">
+      <div class="card-head">
+        <span class="card-kicker" data-i18n="ideManager">QUẢN LÝ IDE &amp; PLUGIN (5 CÔNG CỤ)</span>
+        <button id="btn-close-ide" class="mini-btn">✕</button>
+      </div>
+      <div id="ide-list"></div>
+    </section>
+
+    <!-- Active Conversation Card -->
+    <section class="card">
+      <div class="card-head" style="margin-bottom:6px">
+        <span class="card-kicker">
+          <span data-i18n="activeSession">HỘI THOẠI ĐANG CHỌN</span>
+          <span id="session-tip" class="tip">!</span>
+        </span>
+      </div>
+      <select id="session-select" class="session-select"></select>
+    </section>
+
+    <!-- ĐIỀU KHIỂN Card (2x2 switches + DLP firewall) -->
+    <section class="card">
+      <div class="card-head">
+        <span class="card-kicker" data-i18n="controls">ĐIỀU KHIỂN</span>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button id="btn-reset" class="mini-btn" data-i18n="resetHealth">Đặt lại</button>
+          <button id="btn-master" class="master-pill">Bật</button>
+        </div>
+      </div>
+
+      <div class="ctrl-grid">
+        <div class="ctrl-cell">
+          <span class="ctrl-cell-lbl">
+            <span id="lbl-reserve">Giữ 20%</span>
+            <span id="tip-reserve" class="tip">!</span>
+          </span>
+          <button id="sw-reserve" class="switch" role="switch" aria-checked="true"></button>
+        </div>
+        <div class="ctrl-cell">
+          <span class="ctrl-cell-lbl">
+            <span data-i18n="priority">Ưu tiên</span>
+            <span id="tip-priority" class="tip">!</span>
+          </span>
+          <button id="sw-priority" class="switch" role="switch" aria-checked="false"></button>
+        </div>
+        <div class="ctrl-cell">
+          <span class="ctrl-cell-lbl">
+            <span id="lbl-write">Chỉ đọc</span>
+            <span id="tip-write" class="tip">!</span>
+          </span>
+          <button id="sw-write" class="switch warn" role="switch" aria-checked="false"></button>
+        </div>
+        <div class="ctrl-cell">
+          <span class="ctrl-cell-lbl">
+            <span data-i18n="dlpShort">DLP Chặn</span>
+            <span id="m-dlp-count" style="color:var(--purple);font-weight:700">0</span>
+          </span>
+          <span id="m-dlp-badge" style="font-size:10.5px;color:var(--fg-2)">redact</span>
+        </div>
+      </div>
+
+      <div class="seg-ctrl" role="group" aria-label="DLP Firewall">
+        <button class="seg-opt" data-dlp="redact" aria-pressed="true" data-i18n="dlpRedact">Tự che</button>
+        <button class="seg-opt" data-dlp="local-only" aria-pressed="false" data-i18n="dlpLocal">Chỉ Local</button>
+        <button class="seg-opt" data-dlp="block" aria-pressed="false" data-i18n="dlpBlock">Chặn cứng</button>
+      </div>
+    </section>
+
+    <!-- 2-Column Provider Cards (Codex + Claude/Local) -->
+    <section class="provider-grid">
+      <div class="card">
+        <div class="card-head" style="margin-bottom:4px">
+          <span class="card-kicker" style="color:var(--green)">CODEX</span>
+          <span id="codex-plan" style="font-size:10.5px;color:var(--fg-3)"></span>
+        </div>
+        <div id="codex-rings" class="ring-row"></div>
+      </div>
+      <div class="card">
+        <div class="card-head" style="margin-bottom:4px">
+          <span class="card-kicker" style="color:var(--amber)">CLAUDE &amp; LOCAL</span>
+        </div>
+        <div id="claude-local-info" style="font-size:11.5px;color:var(--fg-2);display:flex;flex-direction:column;gap:4px;margin-top:4px"></div>
+      </div>
+    </section>
+
+    <!-- Full-Width Antigravity Quota Strip (Gemini 5h/Tuần | 3P 5h/Tuần) -->
+    <section class="card">
+      <div id="agy-strip" class="agy-strip"></div>
+    </section>
+
+    <!-- Per-Agent Routing & Failover (Hidden in Compact Mode) -->
+    <section class="card hide-compact">
+      <div class="card-head">
+        <span class="card-kicker" data-i18n="agentRouting">ĐIỀU PHỐI &amp; DỰ PHÒNG AGENT</span>
+        <span id="chain-summary" style="font-size:11px;color:var(--fg-2)"></span>
+      </div>
+      <div id="agent-list"></div>
+    </section>
+
+    <!-- Activity / Ledger with Filter Pills -->
+    <section class="card">
+      <div class="card-head">
+        <span class="card-kicker">
+          <span data-i18n="activityTitle">HOẠT ĐỘNG</span>
+          <span id="act-total" style="color:var(--fg-3)">(0)</span>
+        </span>
+        <div class="filter-pills">
+          <button class="f-pill active" data-filter="all" data-i18n="filterAll">Tất cả</button>
+          <button class="f-pill" data-filter="review" data-i18n="filterReview">Review</button>
+          <button class="f-pill" data-filter="dlp">DLP</button>
+        </div>
+      </div>
+      <div id="act-list"></div>
+    </section>
+  </div>
+
+  <script>
+    const I18N = {
+      vi: {
+        ideManager: 'QUẢN LÝ IDE & PLUGIN (5 CÔNG CỤ)',
+        activeSession: 'HỘI THOẠI ĐANG CHỌN',
+        sessionTip: 'Theo dõi các hội thoại gần nhất được Antigravity hooks ghi nhận.',
+        globalSession: 'Toàn cục (Mọi hội thoại)',
+        controls: 'ĐIỀU KHIỂN',
+        resetHealth: 'Đặt lại',
+        on: 'Bật',
+        off: 'Tắt',
+        reservePrefix: 'Giữ',
+        reserveTip: 'Tự dự phòng hạn mức Codex 5h, tránh cạn sạch quota.',
+        priority: 'Ưu tiên',
+        priorityTip: 'Nhắc Agent chính chủ động giao việc tốn token qua Anvil Router.',
+        readOnly: 'Chỉ đọc',
+        writeOn: 'Cho sửa',
+        writeTip: 'Mặc định Chỉ đọc. cross_review luôn chạy Chỉ đọc.',
+        dlpShort: 'DLP Chặn',
+        dlpRedact: 'Tự che',
+        dlpLocal: 'Chỉ Local',
+        dlpBlock: 'Chặn cứng',
+        agentRouting: 'ĐIỀU PHỐI & DỰ PHÒNG AGENT',
+        activityTitle: 'HOẠT ĐỘNG',
+        filterAll: 'Tất cả',
+        filterReview: 'Review',
+        week: 'Tuần',
+        installed: 'Đã cài',
+        install: 'Cài đặt',
+        sync: 'Đồng bộ',
+        claudeReady: 'Claude CLI: Sẵn sàng',
+        claudeMissing: 'Claude CLI: Chưa cài',
+        localOnline: 'Local LLM: Online',
+        localOffline: 'Local LLM: Ngoại tuyến',
+        agyUnavailable: 'Antigravity: Chưa có dữ liệu hạn mức',
+        primary: 'Ưu tiên #1',
+        setTop: 'Lên đầu',
+        enabledWord: 'đang bật',
+        noCalls: 'Chưa có lượt gọi nào trong bộ lọc này.',
+        compactOnTip: 'Đang bật chế độ tinh gọn (bấm để xem đầy đủ)',
+        compactOffTip: 'Đang xem đầy đủ (bấm để bật chế độ tinh gọn)',
+        pluginsTip: 'Quản lý cài đặt trên 5 IDE (Antigravity, Cursor, Claude Code, Codex, Kiro)',
+      },
+      en: {
+        ideManager: 'IDE & PLUGIN MANAGER (5 CLIENTS)',
+        activeSession: 'ACTIVE CONVERSATION',
+        sessionTip: 'Tracks recent conversations reported by Antigravity hooks.',
+        globalSession: 'Global (All conversations)',
+        controls: 'CONTROLS',
+        resetHealth: 'Reset',
+        on: 'On',
+        off: 'Off',
+        reservePrefix: 'Keep',
+        reserveTip: 'Reserves Codex 5h quota buffer before falling over.',
+        priority: 'Priority',
+        priorityTip: 'Reminds the primary agent to proactively offload heavy work via Anvil Router.',
+        readOnly: 'Read-only',
+        writeOn: 'Write',
+        writeTip: 'Read-only by default. cross_review always runs Read-only.',
+        dlpShort: 'DLP Caught',
+        dlpRedact: 'Redact',
+        dlpLocal: 'Local Only',
+        dlpBlock: 'Block',
+        agentRouting: 'AGENT ROUTING & FAILOVER',
+        activityTitle: 'ACTIVITY',
+        filterAll: 'All',
+        filterReview: 'Review',
+        week: 'Week',
+        installed: 'Installed',
+        install: 'Install',
+        sync: 'Sync',
+        claudeReady: 'Claude CLI: Ready',
+        claudeMissing: 'Claude CLI: Missing',
+        localOnline: 'Local LLM: Online',
+        localOffline: 'Local LLM: Offline',
+        agyUnavailable: 'Antigravity: Quota unavailable',
+        primary: 'Primary',
+        setTop: 'Top',
+        enabledWord: 'enabled',
+        noCalls: 'No routed calls matching this filter.',
+        compactOnTip: 'Compact mode ON (click to expand)',
+        compactOffTip: 'Expanded view (click for compact mode)',
+        pluginsTip: 'Manage installation across 5 IDEs (Antigravity, Cursor, Claude Code, Codex, Kiro)',
+      },
+    };
+
+    let rpcId = 1;
+    const pending = new Map();
+    let toastTimer = null;
+    let currentLang = 'vi';
+    let currentFilter = 'all';
+    let lastSnap = null;
+
+    function t(key) {
+      return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
+    }
+
+    function sendRpc(method, params) {
+      return new Promise((resolve, reject) => {
+        const id = rpcId++;
+        pending.set(id, { resolve, reject });
+        window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+      });
+    }
+    function sendNotification(method, params = {}) {
+      window.parent.postMessage({ jsonrpc: '2.0', method, params }, '*');
+    }
+    function applyHostContext(ctx) {
+      if (!ctx) return;
+      if (ctx.theme) document.documentElement.setAttribute('data-theme', ctx.theme);
+      const vars = ctx.styles?.variables;
+      if (vars && typeof vars === 'object') {
+        for (const [k, v] of Object.entries(vars)) {
+          if (typeof v === 'string') document.documentElement.style.setProperty(k, v);
+        }
+      }
+    }
+
+    window.addEventListener('message', (ev) => {
+      const msg = ev.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message || 'RPC error'));
+        else resolve(msg.result);
+        return;
+      }
+      if (msg.method === 'ui/notifications/host-context-changed') applyHostContext(msg.params);
+      if (msg.method === 'ui/notifications/tool-result' && msg.params?.structuredContent) {
+        render(msg.params.structuredContent);
+      }
+    });
+
+    function showToast(text) {
+      const el = document.getElementById('toast');
+      if (!text) { el.classList.remove('show'); return; }
+      el.textContent = text;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+    }
+
+    function ringColor(pct) {
+      if (pct <= 20) return 'var(--red)';
+      if (pct <= 40) return 'var(--amber)';
+      return 'var(--green)';
+    }
+
+    function ringItem(pct, subLabel, titleTip = '') {
+      const r = 6.5;
+      const c = 2 * Math.PI * r;
+      const clamped = Math.max(0, Math.min(100, pct));
+      const offset = c * (1 - clamped / 100);
+      const col = ringColor(clamped);
+      return `
+        <span class="ring-metric" title="${titleTip}">
+          <svg class="ring-svg" viewBox="0 0 18 18">
+            <circle class="ring-track" cx="9" cy="9" r="${r}"/>
+            <circle class="ring-fill" cx="9" cy="9" r="${r}" stroke="${col}" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"/>
+          </svg>
+          <span>
+            <div class="ring-num">${clamped}%</div>
+            <div class="ring-sub">${subLabel}</div>
+          </span>
+        </span>
+      `;
+    }
+
+    const BACKEND_COLORS = {
+      codex: 'var(--green)',
+      claude: 'var(--amber)',
+      openai: 'var(--blue)',
+      anthropic: 'var(--purple)',
+      local: 'var(--indigo)',
+    };
+
+    function formatClock(ms) {
+      if (!ms) return '';
+      const d = new Date(ms);
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    }
+
+    function renderActivity(ledger) {
+      const recent = Array.isArray(ledger?.recent) ? ledger.recent : [];
+      const filtered = recent.filter((r) => {
+        if (currentFilter === 'review') return r.kind === 'cross_review';
+        if (currentFilter === 'dlp') return (r.secretCount || 0) > 0 || r.dlpAction === 'block';
+        return true;
+      });
+      document.getElementById('act-total').textContent = `(${filtered.length})`;
+      document.getElementById('act-list').innerHTML = filtered.length
+        ? filtered.slice(0, 8).map((r) => `
+            <div class="act-row">
+              <span class="act-task">${r.kind === 'cross_review' ? 'Review' : 'Task'} · ${r.task || '(untitled)'}</span>
+              <span class="pill ${r.ok ? 'ok' : 'err'}">${r.backend || r.dlpAction || 'err'}${r.ms ? ` · ${r.ms}ms` : ''}</span>
+            </div>
+          `).join('')
+        : `<div class="empty">${t('noCalls')}</div>`;
+    }
+
+    function render(snap) {
+      if (!snap || !snap.config) return;
+      lastSnap = snap;
+      const { config, health = {}, ledger = {}, quota = {}, sessions = [], ideStatus = [] } = snap;
+      currentLang = config.language === 'en' ? 'en' : 'vi';
+      document.documentElement.lang = currentLang;
+
+      document.querySelectorAll('[data-i18n]').forEach((el) => {
+        el.textContent = t(el.dataset.i18n);
+      });
+      document.getElementById('btn-lang').textContent = currentLang.toUpperCase();
+      document.getElementById('btn-plugins').title = t('pluginsTip');
+      document.getElementById('session-tip').title = t('sessionTip');
+      document.getElementById('tip-reserve').title = t('reserveTip');
+      document.getElementById('tip-priority').title = t('priorityTip');
+      document.getElementById('tip-write').title = t('writeTip');
+
+      const compact = Boolean(config.compactMode);
+      document.body.classList.toggle('compact', compact);
+      const btnCompact = document.getElementById('btn-compact');
+      btnCompact.classList.toggle('active', compact);
+      btnCompact.title = compact ? t('compactOnTip') : t('compactOffTip');
+
+      if (snap.notice) showToast(snap.notice);
+
+      // IDE / Plugin Manager Drawer
+      const ideList = document.getElementById('ide-list');
+      ideList.innerHTML = ideStatus.map((item) => `
+        <div class="ide-row">
+          <div>
+            <div class="ide-name">${item.target}</div>
+            <div class="ide-path">${item.path}</div>
+          </div>
+          <button class="mini-btn ${item.installed ? 'ok' : ''}" data-install-ide="${item.target}">
+            ${item.installed ? `${t('installed')} · ${t('sync')}` : t('install')}
+          </button>
+        </div>
+      `).join('');
+      ideList.querySelectorAll('[data-install-ide]').forEach((btn) => {
+        btn.onclick = () => callAction('install_ide', { value: btn.dataset.installIde });
+      });
+
+      // Session Dropdown
+      const sel = document.getElementById('session-select');
+      const prevVal = sel.value;
+      const opts = [`<option value="global">${t('globalSession')}</option>`];
+      for (const s of sessions) {
+        const clk = formatClock(s.updatedAt);
+        opts.push(`<option value="${s.id}">${clk ? `${s.title} · ${clk}` : s.title}</option>`);
+      }
+      sel.innerHTML = opts.join('');
+      if (prevVal && [...sel.options].some((o) => o.value === prevVal)) sel.value = prevVal;
+
+      // Controls
+      const master = document.getElementById('btn-master');
+      master.textContent = config.enabled ? t('on') : t('off');
+      master.className = config.enabled ? 'master-pill' : 'master-pill off';
+
+      document.getElementById('lbl-reserve').textContent = `${t('reservePrefix')} ${config.reservePercent ?? 20}%`;
+      document.getElementById('sw-reserve').setAttribute('aria-checked', String(Boolean(config.reserveGuard)));
+      document.getElementById('sw-priority').setAttribute('aria-checked', String(Boolean(config.priorityMode)));
+      document.getElementById('lbl-write').textContent = config.writeMode ? t('writeOn') : t('readOnly');
+      document.getElementById('sw-write').setAttribute('aria-checked', String(Boolean(config.writeMode)));
+      document.getElementById('m-dlp-count').textContent = ledger.dlpRedactions ?? 0;
+      document.getElementById('m-dlp-badge').textContent = config.dlpMode || 'redact';
+
+      const dlpMode = config.dlpMode || 'redact';
+      document.querySelectorAll('.seg-opt').forEach((opt) => {
+        opt.setAttribute('aria-pressed', String(opt.dataset.dlp === dlpMode));
+      });
+
+      // Codex Rings Card
+      document.getElementById('codex-plan').textContent = quota.codex?.plan || '';
+      const p5 = quota.codex?.primary;
+      const p7 = quota.codex?.secondary;
+      document.getElementById('codex-rings').innerHTML =
+        p5 || p7
+          ? [
+              p5 ? ringItem(p5.remaining, '5h', p5.resetsIn ? `Reset: ${p5.resetsIn}` : '') : '',
+              p7 ? ringItem(p7.remaining, t('week'), p7.resetsIn ? `Reset: ${p7.resetsIn}` : '') : '',
+            ].join('')
+          : '<span class="empty">--</span>';
+
+      // Claude & Local Card
+      document.getElementById('claude-local-info').innerHTML = `
+        <div>${quota.claude?.available ? t('claudeReady') : t('claudeMissing')}</div>
+        <div>${quota.local?.available ? `${t('localOnline')} (${quota.local.model})` : t('localOffline')}</div>
+      `;
+
+      // Antigravity Full-Width Strip (Gemini 5h/Week | 3P 5h/Week)
+      const agy = quota.antigravity;
+      if (agy?.available && (agy.gemini || agy.thirdParty)) {
+        const g = agy.gemini;
+        const tp = agy.thirdParty;
+        document.getElementById('agy-strip').innerHTML = `
+          <span class="agy-group">
+            <span class="agy-lbl" style="color:var(--blue)">▲ Gemini</span>
+            ${g?.h5 ? ringItem(g.h5.remaining, '5h', g.h5.resetsIn ? `Reset: ${g.h5.resetsIn}` : '') : ''}
+            ${g?.weekly ? ringItem(g.weekly.remaining, t('week'), g.weekly.resetsIn ? `Reset: ${g.weekly.resetsIn}` : '') : ''}
+          </span>
+          <span class="agy-sep"></span>
+          <span class="agy-group">
+            <span class="agy-lbl">3P</span>
+            ${tp?.h5 ? ringItem(tp.h5.remaining, '5h') : ''}
+            ${tp?.weekly ? ringItem(tp.weekly.remaining, t('week')) : ''}
+          </span>
+        `;
+      } else {
+        document.getElementById('agy-strip').innerHTML = `<span class="empty">${t('agyUnavailable')}</span>`;
+      }
+
+      // Per-Agent Routing List
+      const order = Array.isArray(config.routingOrder) ? config.routingOrder : Object.keys(health);
+      const enabledCount = order.filter((id) => config.backends?.[id]?.enabled).length;
+      document.getElementById('chain-summary').textContent = `${enabledCount}/${order.length} ${t('enabledWord')}`;
+
+      const listEl = document.getElementById('agent-list');
+      listEl.innerHTML = order.map((id, idx) => {
+        const bCfg = config.backends?.[id] || {};
+        const enabled = Boolean(bCfg.enabled);
+        const h = health[id] || { state: 'healthy', downForSec: 0 };
+        const color = !enabled ? 'var(--fg-3)' : h.state === 'down' ? 'var(--red)' : (BACKEND_COLORS[id] || 'var(--blue)');
+        const isPrimary = idx === 0 && enabled;
+        return `
+          <div class="agent-row">
+            <div class="agent-left">
+              <span class="dot" style="background:${color}"></span>
+              <div>
+                <div class="agent-name">#${idx + 1} ${id}</div>
+                <div class="agent-meta">${bCfg.vendor || ''} · ${h.downForSec > 0 ? `down ${h.downForSec}s` : h.state}</div>
+              </div>
+            </div>
+            <div class="agent-actions">
+              <button class="mini-btn ${isPrimary ? 'primary' : ''}" data-promote="${id}">${isPrimary ? t('primary') : t('setTop')}</button>
+              <button class="switch" role="switch" aria-checked="${enabled}" data-toggle-backend="${id}"></button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      listEl.querySelectorAll('[data-toggle-backend]').forEach((btn) => {
+        btn.onclick = () => callAction('toggle_backend', { backend: btn.dataset.toggleBackend });
+      });
+      listEl.querySelectorAll('[data-promote]').forEach((btn) => {
+        btn.onclick = () => callAction('promote_backend', { backend: btn.dataset.promote });
+      });
+
+      renderActivity(ledger);
+    }
+
+    async function callAction(action, payload = {}) {
+      const btn = document.getElementById('btn-refresh');
+      if (action === 'refresh') btn.classList.add('spin');
+      try {
+        const res = await sendRpc('tools/call', {
+          name: 'anvil_router_app_action',
+          arguments: { action, ...payload },
+        });
+        if (res?.structuredContent) render(res.structuredContent);
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.classList.remove('spin');
+      }
+    }
+
+    document.getElementById('btn-github').onclick = () => {
+      const url = lastSnap?.config?.repoUrl || 'https://github.com/tranmanhtoan/anvil-router';
+      sendRpc('ui/open-link', { url }).catch(() => showToast(url));
+    };
+    document.getElementById('btn-plugins').onclick = () => {
+      const drawer = document.getElementById('ide-drawer');
+      const open = drawer.classList.toggle('open');
+      document.getElementById('btn-plugins').classList.toggle('active-blue', open);
+    };
+    document.getElementById('btn-close-ide').onclick = () => {
+      document.getElementById('ide-drawer').classList.remove('open');
+      document.getElementById('btn-plugins').classList.remove('active-blue');
+    };
+    document.getElementById('btn-lang').onclick = () => callAction('set_language', { value: currentLang === 'vi' ? 'en' : 'vi' });
+    document.getElementById('btn-compact').onclick = () => callAction('toggle_compact');
+    document.getElementById('btn-refresh').onclick = () => callAction('refresh', { forceQuota: true });
+    document.getElementById('btn-master').onclick = () => callAction('toggle_enabled');
+    document.getElementById('sw-reserve').onclick = () => callAction('toggle_reserve');
+    document.getElementById('sw-priority').onclick = () => callAction('toggle_priority');
+    document.getElementById('sw-write').onclick = () => callAction('toggle_write');
+    document.getElementById('btn-reset').onclick = () => callAction('reset_health');
+    document.querySelectorAll('.seg-opt').forEach((opt) => {
+      opt.onclick = () => callAction('set_dlp_mode', { value: opt.dataset.dlp });
+    });
+    document.querySelectorAll('.f-pill').forEach((pill) => {
+      pill.onclick = () => {
+        currentFilter = pill.dataset.filter;
+        document.querySelectorAll('.f-pill').forEach((p) => p.classList.toggle('active', p === pill));
+        if (lastSnap) renderActivity(lastSnap.ledger);
+      };
+    });
+
+    sendRpc('ui/initialize', {
+      appInfo: { name: 'anvil-router', version: '0.3.0' },
+      appCapabilities: {},
+      protocolVersion: '2026-01-26',
+    }).then((res) => {
+      applyHostContext(res?.hostContext);
+      sendNotification('ui/notifications/initialized', {});
+      return callAction('refresh');
+    }).catch(() => {});
+
+    setInterval(() => callAction('refresh'), 30000);
+  </script>
+</body>
+</html>

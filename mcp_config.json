@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "anvil-router": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/bin/mcp-server.mjs"],
+      "tools": {
+        "delegate_task": {
+          "eager": true
+        },
+        "cross_review": {
+          "eager": true
+        },
+        "router_status": {
+          "eager": false
+        },
+        "open_anvil_router": {
+          "eager": false
+        }
+      }
+    }
+  }
+}

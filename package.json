@@ -1,0 +1,31 @@
+{
+  "name": "anvil-router",
+  "version": "0.1.0",
+  "description": "Zero-dependency, IDE-agnostic MCP Agent Router with Deterministic Secret Redaction, Local LLM Fallback, Cross-Vendor Failover, and Cross-Model Review.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "bin": {
+    "anvil-router": "./bin/cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "mcp": "node ./bin/mcp-server.mjs",
+    "doctor": "node ./bin/cli.mjs doctor"
+  },
+  "keywords": [
+    "mcp",
+    "ai-agent",
+    "router",
+    "antigravity",
+    "cursor",
+    "claude-code",
+    "codex",
+    "kiro",
+    "dlp",
+    "local-llm",
+    "cross-review"
+  ]
+}
