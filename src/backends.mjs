@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
+import { resolveSecret, wrapCommandWithSandbox } from './sandbox.mjs'
 
 const EXTRA_PATHS = [
   join(homedir(), '.local', 'bin'),
@@ -248,7 +249,7 @@ async function runAnthropicApi({ baseUrl, apiKey, model, prompt, systemPrompt, t
   }
 }
 
-export async function executeBackend(backendId, backendCfg, { prompt, systemPrompt, tier = 'medium', cwd, writeMode = false, timeoutMs = 120000 }) {
+export async function executeBackend(backendId, backendCfg, { prompt, systemPrompt, tier = 'medium', cwd, writeMode = false, timeoutMs = 120000, sandboxMode = 'auto' }) {
   const fullPrompt = systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt
   const tierModel = backendCfg?.models?.[tier] || backendCfg?.model || ''
 
@@ -256,7 +257,16 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
     const args = ['exec', '--skip-git-repo-check', '--config', 'approval_policy="never"', '-s', writeMode ? 'workspace-write' : 'read-only']
     if (tierModel) args.push('-m', tierModel)
     args.push('-')
-    const res = await spawnWithStdin(backendCfg.command || 'codex', args, {
+    const codexDir = join(homedir(), '.codex')
+    const extraWriteDirs = existsSync(codexDir) ? [codexDir] : []
+    const wrapped = wrapCommandWithSandbox(backendCfg.command || 'codex', args, {
+      cwd,
+      writeMode,
+      allowNetwork: true,
+      sandboxMode,
+      extraWriteDirs,
+    })
+    const res = await spawnWithStdin(wrapped.cmd, wrapped.args, {
       cwd,
       stdinText: fullPrompt,
       timeoutMs,
@@ -278,7 +288,16 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
     if (!writeMode) {
       args.push('--permission-mode', 'plan')
     }
-    const res = await spawnWithStdin(backendCfg.command || 'claude', args, {
+    const claudeDir = join(homedir(), '.claude')
+    const extraWriteDirs = existsSync(claudeDir) ? [claudeDir] : []
+    const wrapped = wrapCommandWithSandbox(backendCfg.command || 'claude', args, {
+      cwd,
+      writeMode,
+      allowNetwork: true,
+      sandboxMode,
+      extraWriteDirs,
+    })
+    const res = await spawnWithStdin(wrapped.cmd, wrapped.args, {
       cwd,
       stdinText: fullPrompt,
       timeoutMs,
@@ -295,9 +314,10 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
   }
 
   if (backendId === 'openai') {
-    const apiKey = process.env[backendCfg.apiKeyEnv || 'OPENAI_API_KEY'] || ''
+    const apiKeyEnv = backendCfg.apiKeyEnv || 'OPENAI_API_KEY'
+    const apiKey = resolveSecret(apiKeyEnv)
     if (!apiKey) {
-      return { ok: false, code: 401, output: '', error: `Missing ${backendCfg.apiKeyEnv || 'OPENAI_API_KEY'} (HTTP 401)` }
+      return { ok: false, code: 401, output: '', error: `Missing ${apiKeyEnv} (HTTP 401)` }
     }
     return runOpenAiCompatible({
       baseUrl: backendCfg.baseUrl || 'https://api.openai.com/v1',
@@ -310,9 +330,10 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
   }
 
   if (backendId === 'anthropic') {
-    const apiKey = process.env[backendCfg.apiKeyEnv || 'ANTHROPIC_API_KEY'] || ''
+    const apiKeyEnv = backendCfg.apiKeyEnv || 'ANTHROPIC_API_KEY'
+    const apiKey = resolveSecret(apiKeyEnv)
     if (!apiKey) {
-      return { ok: false, code: 401, output: '', error: `Missing ${backendCfg.apiKeyEnv || 'ANTHROPIC_API_KEY'} (HTTP 401)` }
+      return { ok: false, code: 401, output: '', error: `Missing ${apiKeyEnv} (HTTP 401)` }
     }
     return runAnthropicApi({
       baseUrl: backendCfg.baseUrl || 'https://api.anthropic.com/v1',
@@ -345,7 +366,7 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
   }
 
   if (backendCfg?.kind === 'openai-compatible') {
-    const apiKey = backendCfg.apiKeyEnv ? (process.env[backendCfg.apiKeyEnv] || '') : ''
+    const apiKey = backendCfg.apiKeyEnv ? resolveSecret(backendCfg.apiKeyEnv) : ''
     if (backendCfg.apiKeyEnv && !apiKey) {
       return { ok: false, code: 401, output: '', error: `Missing ${backendCfg.apiKeyEnv} (HTTP 401)` }
     }
@@ -360,7 +381,7 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
   }
 
   if (backendCfg?.kind === 'anthropic-api') {
-    const apiKey = backendCfg.apiKeyEnv ? (process.env[backendCfg.apiKeyEnv] || '') : ''
+    const apiKey = backendCfg.apiKeyEnv ? resolveSecret(backendCfg.apiKeyEnv) : ''
     if (backendCfg.apiKeyEnv && !apiKey) {
       return { ok: false, code: 401, output: '', error: `Missing ${backendCfg.apiKeyEnv} (HTTP 401)` }
     }
@@ -396,7 +417,13 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
 
   if (backendCfg?.kind === 'cli' && backendCfg.command) {
     const args = Array.isArray(backendCfg.args) ? backendCfg.args : []
-    const res = await spawnWithStdin(backendCfg.command, args, {
+    const wrapped = wrapCommandWithSandbox(backendCfg.command, args, {
+      cwd,
+      writeMode,
+      allowNetwork: backendCfg.vendor !== 'local',
+      sandboxMode,
+    })
+    const res = await spawnWithStdin(wrapped.cmd, wrapped.args, {
       cwd,
       stdinText: fullPrompt,
       timeoutMs,

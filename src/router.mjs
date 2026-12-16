@@ -683,6 +683,7 @@ export async function runWithFailover({
       cwd: safeCwd,
       writeMode: effectiveWriteMode,
       timeoutMs: cfg.timeoutMs || 120000,
+      sandboxMode: cfg.sandbox || 'auto',
     })
 
     if (res.ok) {

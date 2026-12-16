@@ -63,13 +63,13 @@ Mọi tính năng từ nay đến v1.0 **bắt buộc** giữ nguyên 3 nguyên 
 ### Milestone 3: `v1.0` — Universal Lazy MCP Gateway & Kernel Safety
 *Mục tiêu: Giải quyết bài toán tốn RAM/token khi chạy nhiều MCP server trên 5 IDE và nâng mức cách ly lên tầng hệ điều hành.*
 
-- [ ] **Opt-in Lazy MCP Multiplexer & Progressive Tool Search** (`src/mcp-proxy.mjs`, `src/ide-discovery.mjs`, `bin/mcp-server.mjs`, ~260 LOC, `<3ms` lookup)
+- [x] **Opt-in Lazy MCP Multiplexer & Progressive Tool Search** (`src/mcp-proxy.mjs`, `src/ide-discovery.mjs`, `bin/mcp-server.mjs`, ~260 LOC, `<3ms` lookup)
   - *Cơ chế:* Nâng cấp `ide-discovery.mjs` thành stdio MCP proxy tuỳ chọn chỉ phơi bày 3 meta-tool (`search_tools`, `describe_tool`, `call_tool`) dựa trên chỉ mục manifest cache cục bộ (BM25/trigram thuần JS); chỉ `spawn` MCP server con khi được gọi lần đầu và tự thu hồi sau thời gian rảnh (idle reaping).
   - *Kết quả:* Giảm 85–95% token schema ban đầu của ngữ cảnh và xoá tình trạng ngốn RAM khi mở nhiều IDE.
-- [ ] **OS-Kernel Sandboxing & OS Keychain Secrets** (`src/sandbox.mjs`, `src/backends.mjs`, ~150 LOC, `<5ms`)
+- [x] **OS-Kernel Sandboxing & OS Keychain Secrets** (`src/sandbox.mjs`, `src/backends.mjs`, ~150 LOC, `<5ms`)
   - *Cơ chế:* Bọc tiến trình CLI backend bằng `/usr/bin/sandbox-exec` (Seatbelt trên macOS) hoặc `bwrap` (Linux nếu có) để khoá quyền ghi ngoài workspace và chặn mạng ở tầng kernel cho chế độ `read-only`/`local-only`; đọc BYOK API key qua macOS `security` / Linux `secret-tool` (fallback về biến môi trường).
   - *Kết quả:* Cách ly vật lý thay vì chỉ dựa vào cờ lệnh, không còn API key dạng văn bản thuần trong file cấu hình.
-- [ ] **Async Background Dispatch & Composable Statusline Feed** (`src/quota.mjs`, `bin/cli.mjs`, `bin/mcp-server.mjs`, ~120 LOC, `<10ms`)
+- [x] **Async Background Dispatch & Composable Statusline Feed** (`src/quota.mjs`, `bin/cli.mjs`, `bin/mcp-server.mjs`, ~120 LOC, `<10ms`)
   - *Cơ chế:* Hỗ trợ chạy nền không chặn (`async: true` → `task_status`/`task_result`, lưu trong `~/.anvil-router/tasks.json`) cho tác vụ model lớn kéo dài; xuất lệnh `anvil status --oneline` tái sử dụng `formatStatusLine()` đọc từ cache trong `<10ms` cho tmux/shell/IDE status bar.
   - *Kết quả:* Không bị treo phiên chat khi chạy tác vụ nặng và luôn thấy trạng thái quota/backend trên thanh trạng thái.
 

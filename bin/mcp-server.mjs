@@ -6,13 +6,16 @@ import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getDataDir, getVersion, loadConfig, saveConfig } from '../src/config.mjs'
+import { scanAndRedact, scanInboundOutput } from '../src/dlp.mjs'
 import { rewindCheckpoint } from '../src/git-safety.mjs'
 import { HealthStore } from '../src/health.mjs'
 import { discoverInstalledExtensions, toggleInstalledExtension } from '../src/ide-discovery.mjs'
 import { getInstallStatus, installTargets, SUPPORTED_TARGETS, uninstallTarget } from '../src/installers.mjs'
+import { describeTool, LazyMcpPool, searchTools } from '../src/mcp-proxy.mjs'
 import { addPlugin, getBackendPluginsMap, listPlugins, removePlugin, setPluginEnabled, togglePlugin, updatePlugin } from '../src/plugins.mjs'
 import { fetchQuotaSnapshot, formatStatusLine } from '../src/quota.mjs'
 import { crossReview, readLedgerSummary, runWithFailover, sidekickFanout } from '../src/router.mjs'
+import { completeTask, createTask, failTask, getTask, listTasks } from '../src/tasks.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = resolve(HERE, '..')
@@ -20,7 +23,25 @@ const APP_URI = 'ui://anvil-router/panel.html'
 const APP_HTML_PATH = join(HERE, '..', 'app', 'panel.html')
 
 const MCP_APP_TOOL_NAMES = new Set(['open_anvil_router', 'anvil_router_app_action'])
+const MCP_PROXY_TOOL_NAMES = new Set(['search_tools', 'describe_tool', 'call_tool'])
 let isMcpAppEnabled = process.argv.includes('--mcp-app') || process.env.ANVIL_MCP_APP === '1'
+let _proxyPool = null
+
+function getProxyPool(dataDir = getDataDir()) {
+  if (!_proxyPool || _proxyPool.dataDir !== dataDir) {
+    if (_proxyPool) _proxyPool.dispose()
+    const cfg = loadConfig(dataDir)
+    _proxyPool = new LazyMcpPool({ dataDir, idleTtlMs: cfg.mcpProxy?.idleTtlMs ?? 300000 })
+  }
+  return _proxyPool
+}
+
+export function disposeServerResources() {
+  if (_proxyPool) {
+    _proxyPool.dispose()
+    _proxyPool = null
+  }
+}
 
 function detectMcpAppFromInit(params) {
   if (!params || typeof params !== 'object') return false
@@ -217,6 +238,16 @@ async function handleAppAction(args = {}) {
       return buildSnapshot(err instanceof Error ? err.message : String(err))
     }
   }
+  if (action === 'toggle_mcp_proxy') {
+    const nextEnabled = !cfg.mcpProxy?.enabled
+    saveConfig({ mcpProxy: { enabled: nextEnabled } }, dataDir)
+    return buildSnapshot(`Lazy MCP Proxy ${nextEnabled ? 'ON' : 'OFF'}.`)
+  }
+  if (action === 'set_sandbox_mode') {
+    const val = ['auto', 'off', 'required'].includes(args.value) ? args.value : 'auto'
+    saveConfig({ sandbox: val }, dataDir)
+    return buildSnapshot(`OS sandbox mode set to "${val}".`)
+  }
   if (action === 'reset_health') {
     new HealthStore(dataDir).reset(args.backend || null)
     return buildSnapshot('Backend health & cooldowns reset.')
@@ -265,6 +296,10 @@ const TOOLS = [
             verifyCmd: { type: 'string' },
             maxIter: { type: 'number' },
           },
+        },
+        async: {
+          type: 'boolean',
+          description: 'Optional: run task asynchronously in the background and immediately return a taskId for polling with task_status/task_result.',
         },
       },
       required: ['tier', 'prompt'],
@@ -358,6 +393,64 @@ const TOOLS = [
         },
       },
       required: ['cwd'],
+    },
+  },
+  {
+    name: 'task_status',
+    description: 'Check status of an async background task (or list recent tasks when taskId is omitted).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Optional taskId returned by delegate_task({ async: true }).' },
+      },
+    },
+  },
+  {
+    name: 'task_result',
+    description: 'Fetch the full output or error of a completed/failed async background task.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Task ID returned by delegate_task({ async: true }).' },
+      },
+      required: ['taskId'],
+    },
+  },
+  {
+    name: 'search_tools',
+    description: 'Search cached MCP tool manifests across lazy-proxied servers (returns compact matches without inputSchema).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Search query (keywords or tool name).' },
+        limit: { type: 'number', description: 'Max results (default: 10).' },
+        serverId: { type: 'string', description: 'Optional server ID filter.' },
+      },
+    },
+  },
+  {
+    name: 'describe_tool',
+    description: 'Get the full inputSchema and description for a single lazy-proxied MCP tool.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        serverId: { type: 'string' },
+        name: { type: 'string' },
+      },
+      required: ['serverId', 'name'],
+    },
+  },
+  {
+    name: 'call_tool',
+    description: 'Invoke a lazy-proxied MCP tool (spawns downstream server on demand, enforces DLP & inbound scanning).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        serverId: { type: 'string' },
+        name: { type: 'string' },
+        arguments: { type: 'object' },
+      },
+      required: ['serverId', 'name'],
     },
   },
   {
@@ -463,7 +556,12 @@ export async function handleRpcRequest(req) {
   }
 
   if (method === 'tools/list') {
-    const tools = isMcpAppEnabled ? TOOLS : TOOLS.filter((t) => !MCP_APP_TOOL_NAMES.has(t.name))
+    const proxyEnabled = Boolean(loadConfig(getDataDir()).mcpProxy?.enabled)
+    const tools = TOOLS.filter((t) => {
+      if (!isMcpAppEnabled && MCP_APP_TOOL_NAMES.has(t.name)) return false
+      if (!proxyEnabled && MCP_PROXY_TOOL_NAMES.has(t.name)) return false
+      return true
+    })
     return { jsonrpc: '2.0', id, result: { tools } }
   }
 
@@ -520,7 +618,50 @@ export async function handleRpcRequest(req) {
     }
 
     if (name === 'delegate_task') {
-      const cfg = loadConfig(getDataDir())
+      const dataDir = getDataDir()
+      const cfg = loadConfig(dataDir)
+      if (args.async === true) {
+        const taskRec = createTask(
+          {
+            kind: 'delegate',
+            task: String(args.task || args.prompt || '').slice(0, 120),
+            tier: args.tier || 'medium',
+            cwd: args.cwd || '',
+          },
+          dataDir,
+        )
+        void (async () => {
+          try {
+            const quota = await getLiveQuotaIfNeeded(cfg)
+            const res = await runWithFailover({
+              kind: 'delegate',
+              tier: args.tier || 'medium',
+              prompt: String(args.prompt || ''),
+              task: String(args.task || ''),
+              cwd: args.cwd,
+              preferredBackend: args.preferredBackend,
+              isolation: args.isolation || 'none',
+              loop: args.loop || null,
+              allowedWorkspaces: Array.isArray(args._workspaces) ? args._workspaces : [],
+              dataDir,
+              quota,
+            })
+            if (res.ok) completeTask(taskRec.id, res, dataDir)
+            else failTask(taskRec.id, res.error || 'Delegation failed', dataDir)
+          } catch (err) {
+            failTask(taskRec.id, err, dataDir)
+          }
+        })()
+        const payload = { taskId: taskRec.id, status: 'running' }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(payload) }],
+            structuredContent: payload,
+          },
+        }
+      }
       const quota = await getLiveQuotaIfNeeded(cfg)
       const res = await runWithFailover({
         kind: 'delegate',
@@ -532,9 +673,138 @@ export async function handleRpcRequest(req) {
         isolation: args.isolation || 'none',
         loop: args.loop || null,
         allowedWorkspaces: Array.isArray(args._workspaces) ? args._workspaces : [],
+        dataDir,
         quota,
       })
       return { jsonrpc: '2.0', id, result: formatDelegateResult(res) }
+    }
+
+    if (name === 'task_status') {
+      const dataDir = getDataDir()
+      const payload = args.taskId ? getTask(String(args.taskId), dataDir) : listTasks(dataDir)
+      if (args.taskId && !payload) {
+        return { jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: `Task "${args.taskId}" not found.` }] } }
+      }
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+          structuredContent: Array.isArray(payload) ? { tasks: payload } : payload,
+        },
+      }
+    }
+
+    if (name === 'task_result') {
+      const dataDir = getDataDir()
+      const rec = getTask(String(args.taskId || ''), dataDir)
+      if (!rec) {
+        return { jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: `Task "${args.taskId}" not found.` }] } }
+      }
+      if (rec.status === 'running') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: `Task "${rec.id}" is still running.` }],
+            structuredContent: rec,
+          },
+        }
+      }
+      if (rec.status === 'failed') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { isError: true, content: [{ type: 'text', text: rec.error || 'Task failed.' }], structuredContent: rec },
+        }
+      }
+      return { jsonrpc: '2.0', id, result: { ...formatDelegateResult(rec.result || { ok: true, output: '' }), structuredContent: rec } }
+    }
+
+    if (MCP_PROXY_TOOL_NAMES.has(name)) {
+      const dataDir = getDataDir()
+      const cfg = loadConfig(dataDir)
+      if (!cfg.mcpProxy?.enabled) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32601, message: `Tool "${name}" requires mcpProxy.enabled = true (run \`anvil-router proxy enable\`).` },
+        }
+      }
+      if (name === 'search_tools') {
+        const matches = searchTools(String(args.query || ''), {
+          limit: args.limit,
+          serverId: args.serverId ? String(args.serverId) : '',
+          dataDir,
+        })
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(matches, null, 2) }],
+            structuredContent: { matches },
+          },
+        }
+      }
+      if (name === 'describe_tool') {
+        const desc = describeTool(String(args.serverId || ''), String(args.name || ''), { dataDir })
+        if (!desc) {
+          return { jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: `Tool "${args.serverId}/${args.name}" not found in manifest cache.` }] } }
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(desc, null, 2) }],
+            structuredContent: desc,
+          },
+        }
+      }
+      if (name === 'call_tool') {
+        const serverId = String(args.serverId || '')
+        const toolName = String(args.name || '')
+        const serverCfg = cfg.mcpProxy?.servers?.[serverId]
+        if (!serverCfg || serverCfg.enabled === false) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: { isError: true, content: [{ type: 'text', text: `MCP proxy server "${serverId}" is not configured or disabled.` }] },
+          }
+        }
+        const rawArgsStr = JSON.stringify(args.arguments || {})
+        const dlp = scanAndRedact(rawArgsStr, cfg.dlpMode)
+        if (dlp.blocked) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: `Blocked by DLP firewall before calling ${serverId}/${toolName}: detected ${dlp.secretCount} secret(s).` }],
+            },
+          }
+        }
+        try {
+          const pool = getProxyPool(dataDir)
+          const rawRes = await pool.callTool(serverId, toolName, args.arguments || {}, serverCfg)
+          if (Array.isArray(rawRes?.content)) {
+            const sanitized = rawRes.content.map((item) => {
+              if (item && item.type === 'text' && typeof item.text === 'string') {
+                const inbound = scanInboundOutput(item.text)
+                return { ...item, text: inbound.text }
+              }
+              return item
+            })
+            return { jsonrpc: '2.0', id, result: { ...rawRes, content: sanitized } }
+          }
+          return { jsonrpc: '2.0', id, result: rawRes || { content: [{ type: 'text', text: 'OK' }] } }
+        } catch (err) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: { isError: true, content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }] },
+          }
+        }
+      }
     }
 
     if (name === 'cross_review') {
@@ -664,9 +934,24 @@ function startServer() {
       })
   })
 
+  const cleanup = () => {
+    disposeServerResources()
+  }
+  process.on('SIGINT', () => {
+    cleanup()
+    process.exit(0)
+  })
+  process.on('SIGTERM', () => {
+    cleanup()
+    process.exit(0)
+  })
+
   rl.on('close', () => {
     stdinClosed = true
-    if (pending === 0) process.exit(0)
+    if (pending === 0) {
+      cleanup()
+      process.exit(0)
+    }
   })
 }
 

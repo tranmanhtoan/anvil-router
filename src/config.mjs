@@ -25,6 +25,8 @@ export const DEFAULT_CONFIG = {
   allowLocalToCloudFailover: false, // Ported from Anvil AC 34: local never leaks to cloud unless explicitly allowed
   autoRouting: { enabled: true, stickyAffinityTtlMs: 600000, banditMinSamples: 5 },
   cache: { enabled: true, ttlMs: 300000, maxEntries: 100 },
+  sandbox: 'auto', // 'auto' | 'off' | 'required'
+  mcpProxy: { enabled: false, idleTtlMs: 300000, servers: {} },
   // Cloud-first across all tiers, Local LLM as final fallback
   routingOrder: ['codex', 'claude', 'openai', 'anthropic', 'local'],
   timeoutMs: 120000,

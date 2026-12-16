@@ -11,8 +11,9 @@ import { HealthStore } from '../src/health.mjs'
 import { discoverInstalledExtensions, toggleInstalledExtension } from '../src/ide-discovery.mjs'
 import { installTargets, SUPPORTED_TARGETS } from '../src/installers.mjs'
 import { addPlugin, listPlugins, PLUGIN_KINDS, removePlugin, setPluginEnabled, updatePlugin } from '../src/plugins.mjs'
+import { importIdeMcpServers, LazyMcpPool, searchTools } from '../src/mcp-proxy.mjs'
 import { trustRepoHooks } from '../src/policy.mjs'
-import { fetchQuotaSnapshot, formatStatusLine } from '../src/quota.mjs'
+import { fetchQuotaSnapshot, formatStatusLine, readCachedQuotaSnapshot } from '../src/quota.mjs'
 import { crossReview, getEffectiveBackends, readLedgerSummary, runWithFailover } from '../src/router.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -26,8 +27,8 @@ Usage:
       Preview (dry-run by default) or apply MCP/plugin installation.
   anvil-router doctor
       Check Node, Codex CLI, Claude CLI, Local LLM servers, DLP self-test, and health.
-  anvil-router status
-      Show active configuration, live quotas, backend health/probation, and ledger summary.
+  anvil-router status [--oneline]
+      Show active configuration, live quotas, backend health/probation, and ledger summary (--oneline prints <10ms cached capsule).
   anvil-router statusline
       Print a single-line live quota & status capsule (for CLI statusLine, tmux, or menu bar).
   anvil-router menubar [--stop]
@@ -38,6 +39,10 @@ Usage:
       Toggle default write mode for delegate_task (cross_review is always read-only).
   anvil-router dlp <redact|local-only|block>
       Set deterministic Secret Redaction (DLP) policy.
+  anvil-router sandbox <auto|off|required>
+      Set OS-kernel sandbox mode for CLI backends (macOS Seatbelt / Linux bwrap).
+  anvil-router proxy <enable|disable|status|import <ide|all>|refresh|search <query>>
+      Manage opt-in Lazy MCP Multiplexer & Progressive Tool Search.
   anvil-router plugin <list|add|edit|remove|enable|disable> [options]
       Manage plugins (MCP, Plugin, Skill, Backend): list, add, edit, remove, enable, disable.
   anvil-router ext <list|enable|disable|toggle> [uid] [--ide <name>] [--kind <plugin|mcp|skill>]
@@ -250,6 +255,11 @@ async function main() {
     const cfg = loadConfig()
     const effectiveBackends = getEffectiveBackends(cfg)
     const health = new HealthStore().snapshot(Object.keys(effectiveBackends))
+    if (rest.includes('--oneline')) {
+      const cached = readCachedQuotaSnapshot() || { codex: null, antigravity: null, local: null }
+      console.log(formatStatusLine({ config: cfg, quota: cached, health }))
+      return
+    }
     const quota = await fetchQuotaSnapshot(cfg.backends.local || {}, { force: true })
     const ledger = readLedgerSummary()
     console.log(JSON.stringify({ version: getVersion(), dataDir: getDataDir(), statusLine: formatStatusLine({ config: cfg, quota, health }), config: cfg, backends: effectiveBackends, quota, health, ledger }, null, 2))
@@ -260,7 +270,10 @@ async function main() {
     const cfg = loadConfig()
     const effectiveBackends = getEffectiveBackends(cfg)
     const health = new HealthStore().snapshot(Object.keys(effectiveBackends))
-    const quota = await fetchQuotaSnapshot(cfg.backends.local || {})
+    const cached = readCachedQuotaSnapshot()
+    const quota = cached && Date.now() - cached.fetchedAt < 25_000
+      ? cached
+      : await fetchQuotaSnapshot(cfg.backends.local || {})
     console.log(formatStatusLine({ config: cfg, quota, health }))
     return
   }
@@ -334,6 +347,66 @@ async function main() {
     const next = saveConfig({ dlpMode: val })
     console.log(`DLP policy=${next.dlpMode}`)
     return
+  }
+
+  if (cmd === 'sandbox') {
+    const val = rest[0]
+    if (!['auto', 'off', 'required'].includes(val)) {
+      console.error('Usage: anvil-router sandbox <auto|off|required>')
+      process.exit(1)
+    }
+    const next = saveConfig({ sandbox: val })
+    console.log(`OS sandbox=${next.sandbox}`)
+    return
+  }
+
+  if (cmd === 'proxy') {
+    const [sub, ...subRest] = rest
+    if (sub === 'enable' || sub === 'disable') {
+      const next = saveConfig({ mcpProxy: { enabled: sub === 'enable' } })
+      console.log(`Lazy MCP Proxy enabled=${next.mcpProxy.enabled}`)
+      return
+    }
+    if (!sub || sub === 'status') {
+      const cfg = loadConfig()
+      const servers = cfg.mcpProxy?.servers || {}
+      console.log(JSON.stringify({ enabled: Boolean(cfg.mcpProxy?.enabled), idleTtlMs: cfg.mcpProxy?.idleTtlMs ?? 300000, serverCount: Object.keys(servers).length, servers }, null, 2))
+      return
+    }
+    if (sub === 'import') {
+      const target = subRest[0] || 'all'
+      const res = importIdeMcpServers(target)
+      console.log(JSON.stringify(res, null, 2))
+      return
+    }
+    if (sub === 'refresh') {
+      const cfg = loadConfig()
+      const servers = cfg.mcpProxy?.servers || {}
+      const pool = new LazyMcpPool({ idleTtlMs: 5000 })
+      const results = []
+      try {
+        for (const [id, sCfg] of Object.entries(servers)) {
+          if (sCfg?.enabled === false) continue
+          try {
+            const refreshed = await pool.refreshServerManifest(id, sCfg)
+            results.push({ serverId: id, ok: true, toolCount: refreshed.tools.length })
+          } catch (err) {
+            results.push({ serverId: id, ok: false, error: err instanceof Error ? err.message : String(err) })
+          }
+        }
+      } finally {
+        pool.dispose()
+      }
+      console.log(JSON.stringify(results, null, 2))
+      return
+    }
+    if (sub === 'search') {
+      const query = subRest.join(' ')
+      console.log(JSON.stringify(searchTools(query), null, 2))
+      return
+    }
+    console.error('Usage: anvil-router proxy <enable|disable|status|import <ide|all>|refresh|search <query>>')
+    process.exit(1)
   }
 
   if (cmd === 'trust') {

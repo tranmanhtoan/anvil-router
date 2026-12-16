@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { augmentedEnv, checkCommandExists, probeLocalServer, spawnWithStdin } from './backends.mjs'
+import { atomicWriteFileSync, getDataDir } from './config.mjs'
 
 const CACHE_TTL_MS = 25_000
 let cachedSnapshot = null
@@ -119,7 +120,7 @@ function queryCodexAppServer(timeoutMs = 4500) {
           jsonrpc: '2.0',
           id: 1,
           method: 'initialize',
-          params: { clientInfo: { name: 'anvil-router', version: '0.5.0' } },
+          params: { clientInfo: { name: 'anvil-router', version: '1.0.0' } },
         }) + '\n',
       )
     } catch {
@@ -244,7 +245,20 @@ async function queryAntigravityQuota() {
   return { available: false, gemini: null, thirdParty: null, pools: [] }
 }
 
-export async function fetchQuotaSnapshot(localCfg = {}, { force = false } = {}) {
+export function readCachedQuotaSnapshot(dataDir = getDataDir()) {
+  try {
+    const filePath = join(dataDir, 'cache', 'quota.json')
+    if (existsSync(filePath)) {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8'))
+      if (parsed && typeof parsed === 'object' && parsed.fetchedAt) return parsed
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+  return null
+}
+
+export async function fetchQuotaSnapshot(localCfg = {}, { force = false, dataDir = getDataDir() } = {}) {
   const now = Date.now()
   if (!force && cachedSnapshot && now - cachedAt < CACHE_TTL_MS) {
     return cachedSnapshot
@@ -273,6 +287,11 @@ export async function fetchQuotaSnapshot(localCfg = {}, { force = false } = {}) 
     local,
   }
   cachedAt = now
+  try {
+    atomicWriteFileSync(join(dataDir, 'cache', 'quota.json'), JSON.stringify(cachedSnapshot) + '\n')
+  } catch {
+    // non-fatal
+  }
   return cachedSnapshot
 }
 
