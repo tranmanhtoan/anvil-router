@@ -7,6 +7,7 @@ import { join, normalize, resolve, sep } from 'node:path'
 import { atomicWriteFileSync, getDataDir, loadConfig } from '../src/config.mjs'
 import { scanInboundOutput } from '../src/dlp.mjs'
 import { getEnabledInstructionPlugins } from '../src/plugins.mjs'
+import { evaluateCommandPolicy, evaluatePathPolicy, inspectRepoHooks, loadRepoPolicy } from '../src/policy.mjs'
 
 const IS_WIN = process.platform === 'win32'
 const DATA_DIR = getDataDir()
@@ -67,6 +68,7 @@ function readStdinJson() {
 function handlePreToolUse(input) {
   const toolName = String(input?.toolName || input?.tool_name || '')
   const args = input?.toolInput || input?.tool_input || input?.arguments || {}
+  const ws = (Array.isArray(input?.workspacePaths) && input.workspacePaths[0]) || input?.cwd || ''
 
   if (FILE_WRITE_TOOLS.has(toolName)) {
     const candidatePath = args.Path || args.path || args.TargetFile || args.file_path || ''
@@ -74,6 +76,15 @@ function handlePreToolUse(input) {
       return {
         decision: 'block',
         reason: 'Blocked by anvil-router: modifying ~/.anvil-router/ configuration or flags is restricted to the user.',
+      }
+    }
+    if (ws && candidatePath) {
+      const policy = loadRepoPolicy(ws)
+      if (policy.exists) {
+        const evalRes = evaluatePathPolicy(policy, candidatePath, ws)
+        if (evalRes.denied) {
+          return { decision: 'block', reason: evalRes.reason }
+        }
       }
     }
   }
@@ -84,6 +95,15 @@ function handlePreToolUse(input) {
       return {
         decision: 'block',
         reason: 'Blocked by anvil-router: mutating ~/.anvil-router/ via shell commands is not allowed.',
+      }
+    }
+    if (ws && cmd) {
+      const policy = loadRepoPolicy(ws)
+      if (policy.exists) {
+        const evalRes = evaluateCommandPolicy(policy, cmd)
+        if (evalRes.denied) {
+          return { decision: 'block', reason: evalRes.reason }
+        }
       }
     }
   }
@@ -144,6 +164,20 @@ function handlePreInvocation(input) {
   }
   for (const plugin of getEnabledInstructionPlugins(cfg)) {
     notes.push(`[Plugin: ${plugin.name} (${plugin.kind})] ${plugin.instructions}`)
+  }
+  const ws = Array.isArray(input?.workspacePaths) && input.workspacePaths[0] ? input.workspacePaths[0] : ''
+  if (ws) {
+    try {
+      const hookCheck = inspectRepoHooks(ws, DATA_DIR)
+      if (hookCheck.hasHooks && !hookCheck.trusted) {
+        const status = hookCheck.changed ? 'modified since last trust approval' : 'untrusted'
+        notes.push(
+          `[Anvil Router Security] Repo hook config (${hookCheck.files.join(', ')}) is ${status}. Never auto-execute untrusted repo hooks; run \`anvil-router trust\` to approve.`
+        )
+      }
+    } catch {
+      // non-fatal
+    }
   }
   if (notes.length === 0) return {}
   return { additionalContext: notes.join(' ') }

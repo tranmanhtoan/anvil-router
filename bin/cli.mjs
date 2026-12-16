@@ -6,10 +6,12 @@ import { fileURLToPath } from 'node:url'
 import { checkCommandExists, probeLocalServer } from '../src/backends.mjs'
 import { ensureDataDir, getDataDir, getVersion, loadConfig, saveConfig } from '../src/config.mjs'
 import { scanAndRedact } from '../src/dlp.mjs'
+import { listCheckpoints, rewindCheckpoint } from '../src/git-safety.mjs'
 import { HealthStore } from '../src/health.mjs'
 import { discoverInstalledExtensions, toggleInstalledExtension } from '../src/ide-discovery.mjs'
 import { installTargets, SUPPORTED_TARGETS } from '../src/installers.mjs'
 import { addPlugin, listPlugins, PLUGIN_KINDS, removePlugin, setPluginEnabled, updatePlugin } from '../src/plugins.mjs'
+import { trustRepoHooks } from '../src/policy.mjs'
 import { fetchQuotaSnapshot, formatStatusLine } from '../src/quota.mjs'
 import { crossReview, getEffectiveBackends, readLedgerSummary, runWithFailover } from '../src/router.mjs'
 
@@ -40,6 +42,10 @@ Usage:
       Manage plugins (MCP, Plugin, Skill, Backend): list, add, edit, remove, enable, disable.
   anvil-router ext <list|enable|disable|toggle> [uid] [--ide <name>] [--kind <plugin|mcp|skill>]
       Discover and toggle all installed plugins, skills, and MCPs across IDEs.
+  anvil-router trust [cwd]
+      Trust the current SHA-256 fingerprint of repo-local hook configs in ~/.anvil-router/trusted-hooks.json.
+  anvil-router rewind [--cwd <dir>] [--id <checkpointId>] [--list]
+      List or rewind shadow git checkpoints created before delegated writes.
   anvil-router reset-health [backend]
       Clear cooldown/down states for one or all backends.
   anvil-router test-dlp "<text>"
@@ -327,6 +333,35 @@ async function main() {
     }
     const next = saveConfig({ dlpMode: val })
     console.log(`DLP policy=${next.dlpMode}`)
+    return
+  }
+
+  if (cmd === 'trust') {
+    const targetCwd = rest[0] || process.cwd()
+    const res = trustRepoHooks(targetCwd)
+    console.log(JSON.stringify(res, null, 2))
+    return
+  }
+
+  if (cmd === 'rewind') {
+    let cwd = process.cwd()
+    let checkpointId = ''
+    let listOnly = false
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--cwd' && rest[i + 1]) cwd = rest[++i]
+      else if (rest[i] === '--id' && rest[i + 1]) checkpointId = rest[++i]
+      else if (rest[i] === '--list') listOnly = true
+    }
+    if (listOnly) {
+      console.log(JSON.stringify(listCheckpoints(cwd), null, 2))
+      return
+    }
+    const res = await rewindCheckpoint(cwd, { checkpointId })
+    if (!res.ok) {
+      console.error(res.error || 'Rewind failed')
+      process.exit(1)
+    }
+    console.log(`Rewound to checkpoint ${res.id} (${res.kind}: ${res.ref.slice(0, 8)})`)
     return
   }
 

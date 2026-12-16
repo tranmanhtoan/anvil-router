@@ -55,7 +55,7 @@ test('MCP stdio server isolates MCP App tools/resources when --mcp-app is not en
 
     const tools = await rpc(2, 'tools/list')
     const names = tools.result.tools.map((t) => t.name)
-    assert.deepEqual(names, ['delegate_task', 'cross_review', 'router_status'])
+    assert.deepEqual(names, ['delegate_task', 'cross_review', 'sidekick_fanout', 'anvil_rewind', 'router_status'])
 
     const resList = await rpc(3, 'resources/list')
     assert.deepEqual(resList.result.resources, [])
@@ -92,7 +92,7 @@ test('MCP stdio server exposes MCP App tools, resources, and actions when --mcp-
 
     const tools = await rpc(2, 'tools/list')
     const names = tools.result.tools.map((t) => t.name)
-    assert.deepEqual(names, ['delegate_task', 'cross_review', 'router_status', 'open_anvil_router', 'anvil_router_app_action'])
+    assert.deepEqual(names, ['delegate_task', 'cross_review', 'sidekick_fanout', 'anvil_rewind', 'router_status', 'open_anvil_router', 'anvil_router_app_action'])
 
     const panel = await rpc(3, 'resources/read', { uri: 'ui://anvil-router/panel.html' })
     assert.ok(panel.result.contents[0].text.includes('Anvil Router'))

@@ -6,12 +6,13 @@ import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getDataDir, getVersion, loadConfig, saveConfig } from '../src/config.mjs'
+import { rewindCheckpoint } from '../src/git-safety.mjs'
 import { HealthStore } from '../src/health.mjs'
 import { discoverInstalledExtensions, toggleInstalledExtension } from '../src/ide-discovery.mjs'
 import { getInstallStatus, installTargets, SUPPORTED_TARGETS, uninstallTarget } from '../src/installers.mjs'
 import { addPlugin, getBackendPluginsMap, listPlugins, removePlugin, setPluginEnabled, togglePlugin, updatePlugin } from '../src/plugins.mjs'
 import { fetchQuotaSnapshot, formatStatusLine } from '../src/quota.mjs'
-import { crossReview, readLedgerSummary, runWithFailover } from '../src/router.mjs'
+import { crossReview, readLedgerSummary, runWithFailover, sidekickFanout } from '../src/router.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = resolve(HERE, '..')
@@ -252,6 +253,19 @@ const TOOLS = [
           type: 'string',
           description: 'Optional preferred backend or backend plugin ID (e.g. codex, claude, openai, anthropic, local, or custom plugin ID). Setting "local" enforces local-only execution.',
         },
+        isolation: {
+          type: 'string',
+          enum: ['none', 'worktree'],
+          description: 'Optional git worktree isolation when writeMode is enabled (returns unified diff without modifying main working tree).',
+        },
+        loop: {
+          type: 'object',
+          description: 'Optional stateless backpressure loop (only when writeMode is enabled): { verifyCmd: string, maxIter?: number }.',
+          properties: {
+            verifyCmd: { type: 'string' },
+            maxIter: { type: 'number' },
+          },
+        },
       },
       required: ['tier', 'prompt'],
     },
@@ -289,8 +303,61 @@ const TOOLS = [
           enum: ['easy', 'medium', 'hard'],
           description: 'Difficulty tier for reviewer model (default: hard).',
         },
+        mode: {
+          type: 'string',
+          enum: ['single', 'consensus'],
+          description: 'Review mode: single (default) or consensus (2 non-author reviewers + lazy 3rd arbiter on Critical/High disagreement).',
+        },
       },
       required: ['authorVendor'],
+    },
+  },
+  {
+    name: 'sidekick_fanout',
+    description:
+      'Run up to 4 parallel READ-ONLY sidekick queries (roles: explorer, oracle, reviewer) across diverse/local backends and return a merged brief.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          description: 'Up to 4 read-only tasks: [{ role, prompt, tier?, preferredBackend? }].',
+          items: {
+            type: 'object',
+            properties: {
+              role: { type: 'string', enum: ['explorer', 'oracle', 'reviewer'] },
+              prompt: { type: 'string' },
+              tier: { type: 'string', enum: ['easy', 'medium', 'hard'] },
+              preferredBackend: { type: 'string' },
+            },
+            required: ['role', 'prompt'],
+          },
+        },
+        cwd: {
+          type: 'string',
+          description: 'Working directory inside the current workspace.',
+        },
+      },
+      required: ['tasks'],
+    },
+  },
+  {
+    name: 'anvil_rewind',
+    description:
+      'Rewind tracked working tree changes in a git repo to a shadow checkpoint created before delegated writes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cwd: {
+          type: 'string',
+          description: 'Repository directory to rewind.',
+        },
+        checkpointId: {
+          type: 'string',
+          description: 'Optional checkpoint ID (defaults to latest checkpoint for cwd).',
+        },
+      },
+      required: ['cwd'],
     },
   },
   {
@@ -462,6 +529,8 @@ export async function handleRpcRequest(req) {
         task: String(args.task || ''),
         cwd: args.cwd,
         preferredBackend: args.preferredBackend,
+        isolation: args.isolation || 'none',
+        loop: args.loop || null,
         allowedWorkspaces: Array.isArray(args._workspaces) ? args._workspaces : [],
         quota,
       })
@@ -478,10 +547,43 @@ export async function handleRpcRequest(req) {
         gitRef: args.gitRef,
         focus: args.focus,
         tier: args.tier || 'hard',
+        mode: args.mode || 'single',
         allowedWorkspaces: Array.isArray(args._workspaces) ? args._workspaces : [],
         quota,
       })
       return { jsonrpc: '2.0', id, result: formatDelegateResult(res) }
+    }
+
+    if (name === 'sidekick_fanout') {
+      const cfg = loadConfig(getDataDir())
+      const quota = await getLiveQuotaIfNeeded(cfg)
+      const res = await sidekickFanout({
+        tasks: args.tasks,
+        cwd: args.cwd,
+        allowedWorkspaces: Array.isArray(args._workspaces) ? args._workspaces : [],
+        quota,
+      })
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: res.ok
+          ? { content: [{ type: 'text', text: res.summary }], structuredContent: res }
+          : { isError: true, content: [{ type: 'text', text: res.error || 'Sidekick fan-out failed.' }] },
+      }
+    }
+
+    if (name === 'anvil_rewind') {
+      const res = await rewindCheckpoint(args.cwd || process.cwd(), {
+        checkpointId: args.checkpointId || '',
+        dataDir: getDataDir(),
+      })
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: res.ok
+          ? { content: [{ type: 'text', text: `Rewound to checkpoint ${res.id} (${res.kind}: ${res.ref.slice(0, 8)}).` }], structuredContent: res }
+          : { isError: true, content: [{ type: 'text', text: res.error || 'Rewind failed.' }] },
+      }
     }
 
     if (name === 'router_status') {

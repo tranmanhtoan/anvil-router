@@ -48,13 +48,13 @@ Mọi tính năng từ nay đến v1.0 **bắt buộc** giữ nguyên 3 nguyên 
 ### Milestone 2: `v0.5` — Safe Autonomy & Governance
 *Mục tiêu: Biến `writeMode` và `cross_review` thành quy trình tự chủ an toàn, có kiểm soát bằng chính sách cấp repo và cơ chế quay lui tức thì.*
 
-- [ ] **Repo-Level Policy-as-Code & Hook Integrity Monitor** (`src/policy.mjs`, `bin/hooks.mjs`, `src/router.mjs`, ~150 LOC, `<3ms`)
+- [x] **Repo-Level Policy-as-Code & Hook Integrity Monitor** (`src/policy.mjs`, `bin/hooks.mjs`, `src/router.mjs`, ~150 LOC, `<3ms`)
   - *Cơ chế:* Đọc `.anvil-policy.json` trong repo (`denyPaths`, `localOnlyPaths` như `auth/**`, `denyCommands`, `requireReviewPaths`), tự động nạp luật review từ `.cursor/BUGBOT.md` / `AGENTS.md` vào `cross_review`, và kiểm tra dấu vân tay SHA-256 của cấu hình hook với `~/.anvil-router/trusted-hooks.json`.
   - *Kết quả:* Chính sách bảo mật thực thi bằng code (không phụ thuộc prompt) và chặn tấn công chuỗi cung ứng qua `git pull`.
-- [ ] **Read-Only Sidekick Fan-Out & Tiered Consensus Cross-Review** (`src/router.mjs`, `bin/mcp-server.mjs`, ~170 LOC, `<2ms` orchestration)
+- [x] **Read-Only Sidekick Fan-Out & Tiered Consensus Cross-Review** (`src/router.mjs`, `bin/mcp-server.mjs`, ~170 LOC, `<2ms` orchestration)
   - *Cơ chế:* Giữ ghi file đơn luồng (single-threaded) nhưng bổ sung tool `sidekick_fanout` chạy song song 2–3 truy vấn chỉ-đọc (`Promise.allSettled`) theo vai trò (`explorer`, `oracle`, `reviewer`); nâng cấp `cross_review` thêm `mode: "consensus"` (2 vendor khác tác giả review song song theo JSON chuẩn, chỉ gọi vendor thứ 3 phân xử khi bất đồng ở mức Critical/High).
   - *Kết quả:* Đọc/phân tích nhanh gấp nhiều lần và loại bỏ thiên lệch tự chấm của một model đơn lẻ.
-- [ ] **Git-Backed Checkpoints, Worktree Isolation & Backpressure Loop** (`src/git-safety.mjs`, `src/router.mjs`, `bin/mcp-server.mjs`, ~220 LOC, `<15ms` git op)
+- [x] **Git-Backed Checkpoints, Worktree Isolation & Backpressure Loop** (`src/git-safety.mjs`, `src/router.mjs`, `bin/mcp-server.mjs`, ~220 LOC, `<15ms` git op)
   - *Cơ chế:* Tự động tạo snapshot `git stash create` trước mọi tác vụ ghi (kèm tool `anvil_rewind` quay lui 1 bước); hỗ trợ `isolation: "worktree"` (`git worktree add/remove` trả diff sạch trước khi merge); và tuỳ chọn vòng lặp không trạng thái `loop: { verifyCmd, maxIter }` chỉ nạp `git diff` + lỗi `verifyCmd` đã nén cho tới khi pass test.
   - *Kết quả:* Bật `writeMode` an tâm trên mọi IDE — sai có thể quay lui tức thì, không làm bẩn nhánh làm việc.
 

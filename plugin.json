@@ -1,7 +1,7 @@
 {
   "name": "anvil-router",
   "displayName": "Anvil Router",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "description": "IDE-agnostic MCP Agent Router: Deterministic Secret Redaction (DLP), Local LLM Fallback, Cross-Vendor Failover & Cross-Model Code Review.",
   "author": "trantoan",
   "logo": "assets/logo.svg"

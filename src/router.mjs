@@ -7,7 +7,9 @@ import { classifyFailure, FailureClass } from './classify.mjs'
 import { ensureDataDir, getDataDir, loadConfig, validateWorkspaceCwd } from './config.mjs'
 import * as dlpMod from './dlp.mjs'
 import { HealthStore } from './health.mjs'
+import { createShadowCheckpoint, runBackpressureLoop, runInWorktree } from './git-safety.mjs'
 import { getBackendPluginsMap } from './plugins.mjs'
+import { evaluateDiffPolicy, evaluatePathPolicy, loadRepoPolicy, loadRepoReviewRubric, matchGlob } from './policy.mjs'
 
 export function getEffectiveBackends(cfg) {
   return { ...getBackendPluginsMap(cfg), ...(cfg?.backends || {}) }
@@ -292,6 +294,9 @@ export function selectCandidates(
     } else {
       cloud = sameVendor
     }
+    if (preferredBackend && cloud.includes(preferredBackend)) {
+      return [preferredBackend, ...cloud.filter((id) => id !== preferredBackend), ...local]
+    }
   } else if (preferredBackend && cloud.includes(preferredBackend)) {
     return [preferredBackend, ...cloud.filter((id) => id !== preferredBackend), ...local]
   }
@@ -361,6 +366,21 @@ export function selectCandidates(
   return [...normalCloud, ...demotedCloud, ...local]
 }
 
+function promptTouchesLocalOnly(policy, prompt = '') {
+  if (!policy?.exists || !Array.isArray(policy.localOnlyPaths) || policy.localOnlyPaths.length === 0) return false
+  const text = String(prompt || '')
+  if (!text) return false
+  if (evaluateDiffPolicy(policy, text).forceLocal) return true
+  const pathTokens = text.match(/(?:^|[\s'"`(])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)/g) || []
+  for (const raw of pathTokens) {
+    const cleaned = raw.trim().replace(/^['"`(]+/, '').replace(/[),:;'"`]+$/, '')
+    for (const pat of policy.localOnlyPaths) {
+      if (matchGlob(cleaned, pat)) return true
+    }
+  }
+  return false
+}
+
 export async function runWithFailover({
   kind = 'delegate',
   tier = 'medium',
@@ -378,6 +398,9 @@ export async function runWithFailover({
   quota = null,
   rehydrate = false,
   gitHash = '',
+  forceLocal = false,
+  isolation = 'none',
+  loop = null,
 }) {
   const cfg = loadConfig(dataDir)
   if (!cfg.enabled) {
@@ -389,13 +412,19 @@ export async function runWithFailover({
   }
 
   const safeCwd = validateWorkspaceCwd(cwd, allowedWorkspaces, dataDir)
+  const repoPolicy = loadRepoPolicy(safeCwd)
+  const policyForceLocal = Boolean(
+    forceLocal ||
+    (repoPolicy.exists && (evaluatePathPolicy(repoPolicy, safeCwd, safeCwd).forceLocal || promptTouchesLocalOnly(repoPolicy, prompt))),
+  )
+
   const dlp = dlpMod.scanAndRedact(prompt, cfg.dlpMode, { returnVault: Boolean(rehydrate) })
   const sysDlp = systemPrompt
     ? dlpMod.scanAndRedact(systemPrompt, cfg.dlpMode, { returnVault: Boolean(rehydrate) })
     : { text: '', rawText: '', redacted: false, secretCount: 0, findings: [], action: 'allow', forceLocal: false, blocked: false }
 
   const combinedBlocked = Boolean(dlp.blocked || sysDlp.blocked)
-  const combinedForceLocal = Boolean(dlp.forceLocal || sysDlp.forceLocal)
+  const combinedForceLocal = Boolean(dlp.forceLocal || sysDlp.forceLocal || policyForceLocal)
   const combinedSecretCount = (dlp.secretCount || 0) + (sysDlp.secretCount || 0)
   const combinedFindings = [...(dlp.findings || []), ...(sysDlp.findings || [])]
   const combinedAction = combinedBlocked
@@ -434,8 +463,112 @@ export async function runWithFailover({
     }
   }
 
-  // Cross-review is ALWAYS read-only regardless of global writeMode.
-  const effectiveWriteMode = kind === 'cross_review' ? false : (writeModeOverride !== null ? Boolean(writeModeOverride) : Boolean(cfg.writeMode))
+  // Cross-review & sidekick are ALWAYS read-only regardless of global writeMode.
+  const effectiveWriteMode = (kind === 'cross_review' || kind === 'sidekick')
+    ? false
+    : (writeModeOverride !== null ? Boolean(writeModeOverride) : Boolean(cfg.writeMode))
+
+  // Git safety: worktree isolation or automatic shadow checkpoint + optional backpressure loop
+  if (effectiveWriteMode) {
+    const useWorktree = isolation === 'worktree'
+    const hasLoop = Boolean(loop && typeof loop.verifyCmd === 'string' && loop.verifyCmd.trim())
+
+    const executeInDir = async (execCwd, checkpointInfo = null) => {
+      if (hasLoop) {
+        const loopRes = await runBackpressureLoop({
+          cwd: execCwd,
+          verifyCmd: loop.verifyCmd.trim(),
+          maxIter: loop.maxIter ?? 3,
+          runTurn: async ({ iteration, feedback }) => {
+            const turnPrompt = feedback ? `${prompt}\n\n${feedback}` : prompt
+            return runWithFailover({
+              kind,
+              tier,
+              prompt: turnPrompt,
+              systemPrompt,
+              task: `${task || 'loop'} (iter ${iteration})`,
+              cwd: execCwd,
+              preferredBackend,
+              excludeVendor,
+              writeModeOverride: true,
+              allowedWorkspaces: [execCwd],
+              dataDir,
+              executor,
+              nowFn,
+              quota,
+              rehydrate,
+              gitHash,
+              forceLocal: combinedForceLocal,
+              isolation: 'none',
+              loop: null,
+            })
+          },
+        })
+        const base = loopRes.lastTurn || { ok: false, attempts: [] }
+        return {
+          ...base,
+          ok: Boolean(loopRes.ok && base.ok),
+          ...(loopRes.error && !base.error ? { error: loopRes.error } : {}),
+          loop: {
+            ok: loopRes.ok,
+            iterations: loopRes.iterations,
+            verifyOutput: loopRes.verifyOutput,
+          },
+          ...(checkpointInfo ? { checkpoint: checkpointInfo } : {}),
+        }
+      }
+      return null
+    }
+
+    if (useWorktree) {
+      if (dlp.vault) dlp.vault.destroy()
+      if (sysDlp.vault) sysDlp.vault.destroy()
+      const wt = await runInWorktree(safeCwd, async (wtDir) => {
+        if (hasLoop) return executeInDir(wtDir)
+        return runWithFailover({
+          kind,
+          tier,
+          prompt,
+          systemPrompt,
+          task,
+          cwd: wtDir,
+          preferredBackend,
+          excludeVendor,
+          writeModeOverride: true,
+          allowedWorkspaces: [wtDir],
+          dataDir,
+          executor,
+          nowFn,
+          quota,
+          rehydrate,
+          gitHash,
+          forceLocal: combinedForceLocal,
+          isolation: 'none',
+          loop: null,
+        })
+      })
+      if (!wt.ok) {
+        return {
+          ok: false,
+          error: `Worktree isolation failed: ${wt.error}`,
+          dlp: { action: combinedAction, secretCount: combinedSecretCount, findings: combinedFindings },
+          attempts: [],
+        }
+      }
+      return {
+        ...wt.result,
+        isolation: 'worktree',
+        worktreeDiff: wt.diff,
+      }
+    }
+
+    if (hasLoop) {
+      if (dlp.vault) dlp.vault.destroy()
+      if (sysDlp.vault) sysDlp.vault.destroy()
+      const cp = await createShadowCheckpoint(safeCwd, { dataDir, task })
+      return executeInDir(safeCwd, cp.created ? cp : null)
+    }
+  }
 
   const t0 = nowFn()
   const cacheEnabled = !effectiveWriteMode && cfg.cache?.enabled !== false && !combinedForceLocal
@@ -451,7 +584,7 @@ export async function runWithFailover({
       tier,
       prompt: `${sysDlp.text}\n---\n${dlp.text}`,
       gitHash: gitHash || safeCwd,
-      authorVendor: excludeVendor || '',
+      authorVendor: `${excludeVendor || ''}|${preferredBackend || ''}`,
     })
     const hit = cache.get(cacheKey, t0)
     if (hit) {
@@ -523,6 +656,12 @@ export async function runWithFailover({
       dlp: { action: combinedAction, secretCount: combinedSecretCount, findings: combinedFindings },
       attempts: [],
     }
+  }
+
+  let checkpointInfo = null
+  if (effectiveWriteMode && isolation !== 'worktree') {
+    const cp = await createShadowCheckpoint(safeCwd, { dataDir, task })
+    if (cp.created) checkpointInfo = cp
   }
 
   const effectiveBackends = getEffectiveBackends(cfg)
@@ -624,6 +763,7 @@ export async function runWithFailover({
         taskClass,
         estimatedCostUsd,
         ...(inboundWarnings.length > 0 ? { inboundWarnings } : {}),
+        ...(checkpointInfo ? { checkpoint: checkpointInfo } : {}),
         ms,
         dlp: { action: combinedAction, secretCount: combinedSecretCount, findings: combinedFindings },
         attempts: [...attempts, { backend: backendId, ok: true }],
@@ -696,6 +836,97 @@ const CROSS_REVIEW_SYSTEM_PROMPT = [
   'If no meaningful issues exist, state "No blocking issues found." concisely.',
 ].join('\n')
 
+const SIDEKICK_ROLE_PROMPTS = {
+  explorer: 'You are a read-only codebase explorer. Locate relevant files, symbols, and call paths concisely. Do NOT modify files.',
+  oracle: 'You are a read-only senior architect & debugger (Oracle). Analyze root causes, invariants, and trade-offs concisely. Do NOT modify files.',
+  reviewer: 'You are a read-only code & security reviewer. Identify concrete defects, edge cases, and regressions concisely. Do NOT modify files.',
+}
+
+/**
+ * Parallel read-only sidekick fan-out (max 4 concurrent tasks).
+ * Always enforces writeModeOverride: false so writes stay strictly single-threaded.
+ */
+export async function sidekickFanout({
+  tasks = [],
+  cwd,
+  allowedWorkspaces = [],
+  dataDir = getDataDir(),
+  executor = executeBackend,
+  nowFn = () => Date.now(),
+  quota = null,
+} = {}) {
+  const list = Array.isArray(tasks) ? tasks.filter((t) => t && typeof t.prompt === 'string' && t.prompt.trim()).slice(0, 4) : []
+  if (list.length === 0) {
+    return { ok: false, error: 'sidekick_fanout requires at least 1 task with a non-empty prompt.', results: [], summary: '' }
+  }
+  const safeCwd = validateWorkspaceCwd(cwd, allowedWorkspaces, dataDir)
+  const settled = await Promise.allSettled(
+    list.map((item, idx) => {
+      const role = String(item.role || 'explorer').toLowerCase()
+      const rolePrompt = SIDEKICK_ROLE_PROMPTS[role] || SIDEKICK_ROLE_PROMPTS.explorer
+      return runWithFailover({
+        kind: 'sidekick',
+        tier: item.tier || (role === 'oracle' ? 'hard' : 'medium'),
+        prompt: item.prompt,
+        systemPrompt: rolePrompt,
+        task: `sidekick:${role}#${idx + 1}`,
+        cwd: safeCwd,
+        preferredBackend: item.preferredBackend,
+        writeModeOverride: false,
+        allowedWorkspaces,
+        dataDir,
+        executor,
+        nowFn,
+        quota,
+      })
+    }),
+  )
+
+  const results = settled.map((s, idx) => {
+    const role = String(list[idx].role || 'explorer').toLowerCase()
+    if (s.status === 'fulfilled') {
+      return { role, ...s.value }
+    }
+    return { role, ok: false, error: s.reason instanceof Error ? s.reason.message : String(s.reason), attempts: [] }
+  })
+
+  const okCount = results.filter((r) => r.ok).length
+  const summary = results
+    .map((r, i) => `### [${i + 1}] ${r.role}${r.backend ? ` (${r.backend})` : ''}\n${r.ok ? r.output : `ERROR: ${r.error}`}`)
+    .join('\n\n')
+
+  return {
+    ok: okCount > 0,
+    okCount,
+    totalCount: results.length,
+    results,
+    summary,
+  }
+}
+
+const CONSENSUS_JSON_INSTRUCTIONS = [
+  'Return ONLY a valid JSON object matching this exact schema (no markdown fences):',
+  '{"severity":"none|low|medium|high|critical","findings":[{"severity":"Critical|High|Medium|Low","file":"path","line":1,"issue":"...","fix":"..."}]}',
+].join('\n')
+
+function parseConsensusVerdict(rawText) {
+  const text = String(rawText || '').trim()
+  const cleaned = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim()
+  try {
+    const obj = JSON.parse(cleaned)
+    const findings = Array.isArray(obj?.findings) ? obj.findings : []
+    const sev = String(obj?.severity || '').toLowerCase()
+    const hasHighOrCrit =
+      sev === 'critical' ||
+      sev === 'high' ||
+      findings.some((f) => /^(critical|high)$/i.test(String(f?.severity || '')))
+    return { parsed: true, severity: sev || (hasHighOrCrit ? 'high' : 'none'), findings, hasHighOrCrit, raw: text }
+  } catch {
+    const hasHighOrCrit = /\b(critical|high)\b/i.test(text) && !/no blocking issues/i.test(text)
+    return { parsed: false, severity: hasHighOrCrit ? 'high' : 'low', findings: [], hasHighOrCrit, raw: text }
+  }
+}
+
 export async function crossReview({
   cwd,
   authorVendor = 'google',
@@ -703,6 +934,7 @@ export async function crossReview({
   gitRef = '',
   focus = '',
   tier = 'hard',
+  mode = 'single',
   allowedWorkspaces = [],
   dataDir = getDataDir(),
   executor = executeBackend,
@@ -719,6 +951,13 @@ export async function crossReview({
     }
   }
 
+  const repoPolicy = loadRepoPolicy(safeCwd)
+  const diffPolicy = evaluateDiffPolicy(repoPolicy, targetDiff)
+  const rubric = loadRepoReviewRubric(safeCwd)
+  const systemPrompt = rubric
+    ? `${CROSS_REVIEW_SYSTEM_PROMPT}\n\nRepository review rubric (${rubric.source}):\n${rubric.content}`
+    : CROSS_REVIEW_SYSTEM_PROMPT
+
   const clippedDiff = compactDiff(targetDiff, 40000)
 
   const prompt = [
@@ -727,16 +966,152 @@ export async function crossReview({
     '```diff',
     clippedDiff,
     '```',
-    'Reply briefly with structured findings.',
+    mode === 'consensus' ? CONSENSUS_JSON_INSTRUCTIONS : 'Reply briefly with structured findings.',
   ]
     .filter(Boolean)
     .join('\n')
+
+  if (mode === 'consensus' && !diffPolicy.forceLocal) {
+    const cfg = loadConfig(dataDir)
+    const health = new HealthStore(dataDir)
+    const effectiveBackends = getEffectiveBackends(cfg)
+    const pool = selectCandidates(cfg, health, {
+      excludeVendor: authorVendor,
+      now: nowFn(),
+      quota,
+      prompt,
+      systemPrompt,
+      cwd: safeCwd,
+      tier,
+      kind: 'cross_review',
+      dataDir,
+    })
+
+    // Pick up to 2 distinct backends preferring distinct vendors, plus a 3rd arbiter if available
+    const chosen = []
+    const usedVendors = new Set()
+    for (const id of pool) {
+      const v = effectiveBackends[id]?.vendor || id
+      if (!usedVendors.has(v)) {
+        chosen.push(id)
+        usedVendors.add(v)
+      }
+      if (chosen.length === 2) break
+    }
+    if (chosen.length < 2) {
+      for (const id of pool) {
+        if (!chosen.includes(id)) chosen.push(id)
+        if (chosen.length === 2) break
+      }
+    }
+    const arbiterId = pool.find((id) => !chosen.includes(id)) || null
+
+    if (chosen.length >= 2) {
+      const consensusSystem = `${systemPrompt}\n${CONSENSUS_JSON_INSTRUCTIONS}`
+      const runOne = (backendId, roleTag) =>
+        runWithFailover({
+          kind: 'cross_review',
+          tier,
+          prompt,
+          systemPrompt: consensusSystem,
+          task: focus ? `cross-review(${roleTag}): ${focus}` : `cross-review(${roleTag}): git diff`,
+          cwd: safeCwd,
+          preferredBackend: backendId,
+          excludeVendor: authorVendor,
+          writeModeOverride: false,
+          allowedWorkspaces,
+          dataDir,
+          executor,
+          nowFn,
+          quota,
+          forceLocal: diffPolicy.forceLocal,
+        })
+
+      const settled = await Promise.allSettled([runOne(chosen[0], 'panel-1'), runOne(chosen[1], 'panel-2')])
+      const panel = settled
+        .map((s) => (s.status === 'fulfilled' ? s.value : null))
+        .filter((r) => r && r.ok)
+
+      if (panel.length >= 2) {
+        const v1 = parseConsensusVerdict(panel[0].output)
+        const v2 = parseConsensusVerdict(panel[1].output)
+        const disagreed = v1.hasHighOrCrit !== v2.hasHighOrCrit
+        let arbiterRes = null
+        let arbiterVerdict = null
+        if (disagreed && arbiterId) {
+          const arbiterPrompt = [
+            'Two independent reviewers disagreed on Critical/High severity for this diff. Act as tie-breaker arbiter.',
+            `Reviewer 1 (${panel[0].backend}): ${panel[0].output}`,
+            `Reviewer 2 (${panel[1].backend}): ${panel[1].output}`,
+            prompt,
+          ].join('\n\n')
+          const res3 = await runWithFailover({
+            kind: 'cross_review',
+            tier,
+            prompt: arbiterPrompt,
+            systemPrompt: consensusSystem,
+            task: 'cross-review(arbiter)',
+            cwd: safeCwd,
+            preferredBackend: arbiterId,
+            excludeVendor: authorVendor,
+            writeModeOverride: false,
+            allowedWorkspaces,
+            dataDir,
+            executor,
+            nowFn,
+            quota,
+            forceLocal: diffPolicy.forceLocal,
+          })
+          if (res3.ok) {
+            arbiterRes = res3
+            arbiterVerdict = parseConsensusVerdict(res3.output)
+          }
+        }
+
+        const mergedFindings = [
+          ...v1.findings.map((f) => ({ ...f, reviewer: panel[0].backend })),
+          ...v2.findings.map((f) => ({ ...f, reviewer: panel[1].backend })),
+          ...(arbiterVerdict ? arbiterVerdict.findings.map((f) => ({ ...f, reviewer: arbiterRes.backend })) : []),
+        ]
+
+        const reviewers = [panel[0].backend, panel[1].backend, ...(arbiterRes ? [arbiterRes.backend] : [])]
+        const consensusReport = {
+          mode: 'consensus',
+          reviewers,
+          disagreed,
+          arbiterUsed: Boolean(arbiterRes),
+          rubricSource: rubric?.source || null,
+          findings: mergedFindings,
+        }
+
+        const lines = [
+          `Consensus Review (${reviewers.join(' + ')})${arbiterRes ? ' [arbiter escalated]' : ''}:`,
+          ...(mergedFindings.length > 0
+            ? mergedFindings.map((f) => `- [${f.severity}] ${f.file || '?'}:${f.line || '?'} (${f.reviewer}): ${f.issue}${f.fix ? ` -> Fix: ${f.fix}` : ''}`)
+            : ['No blocking issues found.']),
+        ]
+
+        return {
+          ok: true,
+          backend: reviewers.join('+'),
+          vendor: 'multi',
+          model: panel.map((p) => p.model).filter(Boolean).join('+'),
+          writeMode: false,
+          output: lines.join('\n'),
+          consensus: consensusReport,
+          ms: Math.max(...panel.map((p) => p.ms || 0)) + (arbiterRes?.ms || 0),
+          dlp: panel[0].dlp,
+          attempts: [...panel.flatMap((p) => p.attempts || []), ...(arbiterRes?.attempts || [])],
+        }
+      }
+    }
+  }
 
   return runWithFailover({
     kind: 'cross_review',
     tier,
     prompt,
-    systemPrompt: CROSS_REVIEW_SYSTEM_PROMPT,
+    systemPrompt,
     task: focus ? `cross-review: ${focus}` : 'cross-review: git diff',
     cwd: safeCwd,
     excludeVendor: authorVendor,
@@ -746,5 +1121,6 @@ export async function crossReview({
     executor,
     nowFn,
     quota,
+    forceLocal: diffPolicy.forceLocal,
   })
 }
