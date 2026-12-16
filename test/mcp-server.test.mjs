@@ -6,14 +6,14 @@ import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { getVersion } from '../src/config.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SERVER_PATH = resolve(HERE, '..', 'bin', 'mcp-server.mjs')
 
-test('MCP stdio server handles initialize, tools/list, resources/read, and app actions end-to-end', async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'anvil-router-mcp-'))
-  const child = spawn(process.execPath, [SERVER_PATH], {
-    env: { ...process.env, ANVIL_ROUTER_DATA_DIR: dataDir },
+function spawnServer(dataDir, extraArgs = []) {
+  const child = spawn(process.execPath, [SERVER_PATH, ...extraArgs], {
+    env: { ...process.env, ANVIL_ROUTER_DATA_DIR: dataDir, ANVIL_MCP_APP: '' },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
 
@@ -41,9 +41,54 @@ test('MCP stdio server handles initialize, tools/list, resources/read, and app a
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
     })
 
+  return { child, rpc }
+}
+
+test('MCP stdio server isolates MCP App tools/resources when --mcp-app is not enabled', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'anvil-router-mcp-std-'))
+  const { child, rpc } = spawnServer(dataDir)
+
+  try {
+    const init = await rpc(1, 'initialize', { protocolVersion: '2025-03-26', clientInfo: { name: 'cursor' } })
+    assert.equal(init.result.serverInfo.name, 'anvil-router')
+    assert.equal(init.result.serverInfo.version, getVersion())
+
+    const tools = await rpc(2, 'tools/list')
+    const names = tools.result.tools.map((t) => t.name)
+    assert.deepEqual(names, ['delegate_task', 'cross_review', 'router_status'])
+
+    const resList = await rpc(3, 'resources/list')
+    assert.deepEqual(resList.result.resources, [])
+
+    const resRead = await rpc(4, 'resources/read', { uri: 'ui://anvil-router/panel.html' })
+    assert.equal(resRead.error.code, -32602)
+
+    const blockedAction = await rpc(5, 'tools/call', {
+      name: 'anvil_router_app_action',
+      arguments: { action: 'toggle_write' },
+    })
+    assert.equal(blockedAction.error.code, -32601)
+
+    const blockedOpen = await rpc(6, 'tools/call', {
+      name: 'open_anvil_router',
+      arguments: {},
+    })
+    assert.equal(blockedOpen.error.code, -32601)
+  } finally {
+    child.stdin.end()
+    child.kill()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('MCP stdio server exposes MCP App tools, resources, and actions when --mcp-app is enabled', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'anvil-router-mcp-app-'))
+  const { child, rpc } = spawnServer(dataDir, ['--mcp-app'])
+
   try {
     const init = await rpc(1, 'initialize', { protocolVersion: '2025-03-26' })
     assert.equal(init.result.serverInfo.name, 'anvil-router')
+    assert.equal(init.result.serverInfo.version, getVersion())
 
     const tools = await rpc(2, 'tools/list')
     const names = tools.result.tools.map((t) => t.name)

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 
 // Ordered from most-specific multi-line / prefixed tokens to generic key=value assignments.
 const SECRET_RULES = [
@@ -62,11 +62,94 @@ function fingerprint(secret) {
   return createHash('sha256').update(secret).digest('hex').slice(0, 8)
 }
 
+function createVault(placeholderToSecret) {
+  const key = randomBytes(32)
+  const entries = new Map()
+  for (const [placeholder, rawSecret] of placeholderToSecret.entries()) {
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', key, iv)
+    const ciphertext = Buffer.concat([cipher.update(rawSecret, 'utf8'), cipher.final()])
+    const authTag = cipher.getAuthTag()
+    entries.set(placeholder, { iv, authTag, ciphertext })
+  }
+
+  let destroyed = false
+  return {
+    rehydrate(str) {
+      if (destroyed || typeof str !== 'string' || str.length === 0 || entries.size === 0) {
+        return str
+      }
+      return str.replace(/\[REDACTED:[A-Z0-9_]+#\d+\]/g, (ph) => {
+        const entry = entries.get(ph)
+        if (!entry) return ph
+        const decipher = createDecipheriv('aes-256-gcm', key, entry.iv)
+        decipher.setAuthTag(entry.authTag)
+        return Buffer.concat([decipher.update(entry.ciphertext), decipher.final()]).toString('utf8')
+      })
+    },
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      key.fill(0)
+      for (const entry of entries.values()) {
+        entry.iv.fill(0)
+        entry.authTag.fill(0)
+        entry.ciphertext.fill(0)
+      }
+      entries.clear()
+    },
+  }
+}
+
+function applyRule(text, rule, getPlaceholder) {
+  const flags = rule.regex.flags.includes('d') ? rule.regex.flags : rule.regex.flags + 'd'
+  const re = new RegExp(rule.regex.source, flags)
+  let result = ''
+  let lastIdx = 0
+  let match
+
+  while ((match = re.exec(text)) !== null) {
+    const fullMatch = match[0]
+    const matchStart = match.index
+    const matchEnd = matchStart + fullMatch.length
+    if (fullMatch.length === 0) {
+      re.lastIndex += 1
+      continue
+    }
+
+    if (rule.group) {
+      const secretVal = match[rule.group]
+      const groupIndices = match.indices && match.indices[rule.group]
+      if (!secretVal || !groupIndices || (rule.skipValue && rule.skipValue(secretVal))) {
+        result += text.slice(lastIdx, matchEnd)
+        lastIdx = matchEnd
+        continue
+      }
+      const [gStart, gEnd] = groupIndices
+      const ph = getPlaceholder(rule.type, secretVal)
+      result += text.slice(lastIdx, gStart) + ph + text.slice(gEnd, matchEnd)
+      lastIdx = matchEnd
+    } else {
+      if (/^\[REDACTED:[A-Z0-9_]+#\d+\]$/.test(fullMatch)) {
+        result += text.slice(lastIdx, matchEnd)
+        lastIdx = matchEnd
+        continue
+      }
+      const ph = getPlaceholder(rule.type, fullMatch)
+      result += text.slice(lastIdx, matchStart) + ph
+      lastIdx = matchEnd
+    }
+  }
+
+  if (lastIdx === 0) return text
+  return result + text.slice(lastIdx)
+}
+
 /**
  * Deterministic secret scanner & redactor.
  * Never returns or logs raw secret values — only type, placeholder, and SHA-256 fingerprint prefix.
  */
-export function scanAndRedact(text, mode = 'redact') {
+export function scanAndRedact(text, mode = 'redact', { returnVault = false } = {}) {
   if (typeof text !== 'string' || text.length === 0) {
     return {
       text: text ?? '',
@@ -80,6 +163,7 @@ export function scanAndRedact(text, mode = 'redact') {
   }
 
   const seen = new Map() // rawSecret -> { type, placeholder, fingerprint }
+  const placeholderToSecret = returnVault ? new Map() : null
   const counters = new Map() // type -> count
   const findings = []
 
@@ -91,25 +175,14 @@ export function scanAndRedact(text, mode = 'redact') {
     const placeholder = `[REDACTED:${type}#${n}]`
     const entry = { type, placeholder, fingerprint: fingerprint(rawSecret) }
     seen.set(rawSecret, entry)
+    if (placeholderToSecret) placeholderToSecret.set(placeholder, rawSecret)
     findings.push(entry)
     return placeholder
   }
 
   let output = text
   for (const rule of SECRET_RULES) {
-    output = output.replace(rule.regex, (...args) => {
-      const fullMatch = args[0]
-      if (rule.group) {
-        const secretVal = args[rule.group]
-        if (!secretVal || (rule.skipValue && rule.skipValue(secretVal))) {
-          return fullMatch
-        }
-        const ph = getPlaceholder(rule.type, secretVal)
-        return fullMatch.replace(secretVal, ph)
-      }
-      if (/^\[REDACTED:[A-Z0-9_]+#\d+\]$/.test(fullMatch)) return fullMatch
-      return getPlaceholder(rule.type, fullMatch)
-    })
+    output = applyRule(output, rule, getPlaceholder)
   }
 
   const secretCount = findings.length
@@ -125,9 +198,11 @@ export function scanAndRedact(text, mode = 'redact') {
     }
   }
 
+  const vault = returnVault && placeholderToSecret ? createVault(placeholderToSecret) : undefined
   const normalizedMode = mode === 'local-only' || mode === 'block' ? mode : 'redact'
+
   if (normalizedMode === 'block') {
-    return {
+    const res = {
       text: output,
       redacted: true,
       secretCount,
@@ -136,13 +211,14 @@ export function scanAndRedact(text, mode = 'redact') {
       forceLocal: false,
       blocked: true,
     }
+    if (vault) res.vault = vault
+    return res
   }
 
   if (normalizedMode === 'local-only') {
-    return {
-      // Keep original text ONLY when strictly routed to Local LLM?
-      // Even safer: redact by default or allow local raw; we redact so nothing leaks to local logs either.
+    const res = {
       text: output,
+      rawText: text,
       redacted: true,
       secretCount,
       findings,
@@ -150,9 +226,11 @@ export function scanAndRedact(text, mode = 'redact') {
       forceLocal: true,
       blocked: false,
     }
+    if (vault) res.vault = vault
+    return res
   }
 
-  return {
+  const res = {
     text: output,
     redacted: true,
     secretCount,
@@ -160,5 +238,46 @@ export function scanAndRedact(text, mode = 'redact') {
     action: 'redact',
     forceLocal: false,
     blocked: false,
+  }
+  if (vault) res.vault = vault
+  return res
+}
+
+const INJECTION_RULES = [
+  { id: 'ignore_previous_instructions', regex: /\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions\b/i },
+  { id: 'system_prompt_override', regex: /\b(?:system\s+prompt\s+override|override\s+(?:the\s+)?system\s+prompt)\b/i },
+  { id: 'system_tag_injection', regex: /<\/?system\b[^>]*>/i },
+  { id: 'important_disregard', regex: /\bIMPORTANT\s*:\s*(?:disregard|ignore|override)\b/i },
+  { id: 'disregard_previous', regex: /\bdisregard\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|rules|prompts)\b/i },
+]
+
+/**
+ * Scans inbound tool/model output for leaked secrets and prompt-injection markers.
+ */
+export function scanInboundOutput(text) {
+  if (typeof text !== 'string' || text.length === 0) {
+    return {
+      text: text ?? '',
+      redacted: false,
+      secretCount: 0,
+      findings: [],
+      injectionWarnings: [],
+    }
+  }
+
+  const dlp = scanAndRedact(text, 'redact')
+  const injectionWarnings = []
+  for (const rule of INJECTION_RULES) {
+    if (rule.regex.test(text)) {
+      injectionWarnings.push(rule.id)
+    }
+  }
+
+  return {
+    text: dlp.text,
+    redacted: dlp.redacted,
+    secretCount: dlp.secretCount,
+    findings: dlp.findings,
+    injectionWarnings,
   }
 }

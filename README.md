@@ -48,3 +48,7 @@ node bin/cli.mjs dlp block               # hard-block on secrets
 node bin/cli.mjs reset-health
 node bin/cli.mjs test-dlp "API_KEY=sk-proj-1234567890abcdefghij1234"
 ```
+
+## Roadmap
+
+See [ROADMAP.md](./ROADMAP.md) for the v0.3 → v0.5 → v1.0 plan (hardening, zero-waste routing, safe autonomy, and lazy MCP gateway).

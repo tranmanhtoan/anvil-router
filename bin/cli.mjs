@@ -4,18 +4,20 @@ import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'n
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkCommandExists, probeLocalServer } from '../src/backends.mjs'
-import { ensureDataDir, getDataDir, loadConfig, saveConfig } from '../src/config.mjs'
+import { ensureDataDir, getDataDir, getVersion, loadConfig, saveConfig } from '../src/config.mjs'
 import { scanAndRedact } from '../src/dlp.mjs'
 import { HealthStore } from '../src/health.mjs'
+import { discoverInstalledExtensions, toggleInstalledExtension } from '../src/ide-discovery.mjs'
 import { installTargets, SUPPORTED_TARGETS } from '../src/installers.mjs'
+import { addPlugin, listPlugins, PLUGIN_KINDS, removePlugin, setPluginEnabled, updatePlugin } from '../src/plugins.mjs'
 import { fetchQuotaSnapshot, formatStatusLine } from '../src/quota.mjs'
-import { crossReview, readLedgerSummary, runWithFailover } from '../src/router.mjs'
+import { crossReview, getEffectiveBackends, readLedgerSummary, runWithFailover } from '../src/router.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = resolve(HERE, '..')
 
 function printHelp() {
-  console.log(`Anvil Router v0.1.0 — IDE-agnostic MCP Agent Router (Zero Dependencies)
+  console.log(`Anvil Router v${getVersion()} — IDE-agnostic MCP Agent Router (Zero Dependencies)
 
 Usage:
   anvil-router install <${SUPPORTED_TARGETS.join('|')}|all> [--apply]
@@ -34,13 +36,17 @@ Usage:
       Toggle default write mode for delegate_task (cross_review is always read-only).
   anvil-router dlp <redact|local-only|block>
       Set deterministic Secret Redaction (DLP) policy.
+  anvil-router plugin <list|add|edit|remove|enable|disable> [options]
+      Manage plugins (MCP, Plugin, Skill, Backend): list, add, edit, remove, enable, disable.
+  anvil-router ext <list|enable|disable|toggle> [uid] [--ide <name>] [--kind <plugin|mcp|skill>]
+      Discover and toggle all installed plugins, skills, and MCPs across IDEs.
   anvil-router reset-health [backend]
       Clear cooldown/down states for one or all backends.
   anvil-router test-dlp "<text>"
       Test DLP redaction against a sample string.
   anvil-router review [--author <vendor>] [--cwd <dir>] [--focus "<text>"]
       Run a read-only Cross-Model Review on git diff.
-  anvil-router delegate [--tier <easy|medium|hard>] [--cwd <dir>] "<prompt>"
+  anvil-router delegate [--tier <easy|medium|hard>] [--cwd <dir>] [--rehydrate] "<prompt>"
       Delegate a task directly from the terminal.
 `)
 }
@@ -52,8 +58,9 @@ async function cmdDoctor() {
     checkCommandExists(cfg.backends.claude.command || 'claude'),
     probeLocalServer(cfg.backends.local),
   ])
+  const effectiveBackends = getEffectiveBackends(cfg)
   const dlpCheck = scanAndRedact('OPENAI_API_KEY=sk-proj-1234567890abcdefghij123456', 'redact')
-  const health = new HealthStore().snapshot(Object.keys(cfg.backends))
+  const health = new HealthStore().snapshot(Object.keys(effectiveBackends))
 
   console.log('=== Anvil Router Doctor ===')
   console.log(`Node.js     : ${process.version} (OK)`)
@@ -85,6 +92,142 @@ function cmdInstall(args) {
   }
 }
 
+function parsePluginFlags(args) {
+  const out = {}
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === '--name' && args[i + 1] !== undefined) out.name = args[++i]
+    else if (a === '--kind' && args[i + 1] !== undefined) out.kind = args[++i]
+    else if (a === '--description' && args[i + 1] !== undefined) out.description = args[++i]
+    else if (a === '--repo-url' && args[i + 1] !== undefined) out.repoUrl = args[++i]
+    else if (a === '--command' && args[i + 1] !== undefined) out.command = args[++i]
+    else if (a === '--args' && args[i + 1] !== undefined) out.args = args[++i]
+    else if (a === '--base-url' && args[i + 1] !== undefined) out.baseUrl = args[++i]
+    else if (a === '--api-key-env' && args[i + 1] !== undefined) out.apiKeyEnv = args[++i]
+    else if (a === '--vendor' && args[i + 1] !== undefined) out.vendor = args[++i]
+    else if (a === '--transport' && args[i + 1] !== undefined) out.transport = args[++i]
+    else if (a === '--model' && args[i + 1] !== undefined) out.model = args[++i]
+    else if (a === '--instructions' && args[i + 1] !== undefined) out.instructions = args[++i]
+    else if (a === '--enabled') out.enabled = true
+    else if (a === '--disabled') out.enabled = false
+  }
+  return out
+}
+
+function cmdPlugin(args) {
+  const [sub, ...rest] = args
+  if (!sub || sub === 'list' || sub === 'ls') {
+    const list = listPlugins()
+    if (rest.includes('--json')) {
+      console.log(JSON.stringify(list, null, 2))
+      return
+    }
+    if (list.length === 0) {
+      console.log('No plugins configured.')
+      return
+    }
+    console.log('=== Anvil Router Plugins ===')
+    for (const p of list) {
+      const state = p.enabled ? 'ON ' : 'OFF'
+      console.log(`- [${state}] ${p.id} (${p.kind}) — ${p.name}${p.description ? `: ${p.description.slice(0, 80)}` : ''}`)
+    }
+    return
+  }
+
+  if (sub === 'add') {
+    const id = rest[0]
+    if (!id || id.startsWith('--')) {
+      console.error(`Usage: anvil-router plugin add <id> --name "<name>" --kind <${PLUGIN_KINDS.join('|')}> [options]`)
+      process.exit(1)
+    }
+    const flags = parsePluginFlags(rest.slice(1))
+    const created = addPlugin({ id, ...flags })
+    console.log(`Added plugin "${created.id}" (${created.kind}, enabled=${created.enabled})`)
+    return
+  }
+
+  if (sub === 'edit' || sub === 'update') {
+    const id = rest[0]
+    if (!id || id.startsWith('--')) {
+      console.error('Usage: anvil-router plugin edit <id> [--name ...] [--kind ...] [--description ...] [options]')
+      process.exit(1)
+    }
+    const flags = parsePluginFlags(rest.slice(1))
+    const updated = updatePlugin(id, flags)
+    console.log(`Updated plugin "${updated.id}" (${updated.kind}, enabled=${updated.enabled})`)
+    return
+  }
+
+  if (sub === 'remove' || sub === 'delete' || sub === 'rm') {
+    const id = rest[0]
+    if (!id) {
+      console.error('Usage: anvil-router plugin remove <id>')
+      process.exit(1)
+    }
+    const removed = removePlugin(id)
+    console.log(`Removed plugin "${removed.id}"`)
+    return
+  }
+
+  if (sub === 'enable' || sub === 'disable') {
+    const id = rest[0]
+    if (!id) {
+      console.error(`Usage: anvil-router plugin ${sub} <id>`)
+      process.exit(1)
+    }
+    const updated = setPluginEnabled(id, sub === 'enable')
+    console.log(`Plugin "${updated.id}" enabled=${updated.enabled}`)
+    return
+  }
+
+  console.error(`Unknown plugin subcommand: ${sub}. Use: list, add, edit, remove, enable, disable`)
+  process.exit(1)
+}
+
+function cmdExt(args) {
+  const [sub, ...rest] = args
+  if (!sub || sub === 'list' || sub === 'ls') {
+    let ideFilter = ''
+    let kindFilter = ''
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--ide' && rest[i + 1]) ideFilter = rest[++i]
+      else if (rest[i] === '--kind' && rest[i + 1]) kindFilter = rest[++i]
+    }
+    const items = discoverInstalledExtensions().filter(
+      (x) => (!ideFilter || x.ide === ideFilter) && (!kindFilter || x.kind === kindFilter),
+    )
+    if (rest.includes('--json')) {
+      console.log(JSON.stringify(items, null, 2))
+      return
+    }
+    if (items.length === 0) {
+      console.log('No installed IDE extensions found.')
+      return
+    }
+    console.log(`=== Installed IDE Extensions (${items.length}) ===`)
+    for (const x of items) {
+      const st = x.enabled ? 'ON ' : 'OFF'
+      console.log(`- [${st}] [${x.ide}] (${x.kind}) ${x.name} — uid=${x.uid}`)
+    }
+    return
+  }
+
+  if (sub === 'enable' || sub === 'disable' || sub === 'toggle') {
+    const uid = rest[0]
+    if (!uid) {
+      console.error(`Usage: anvil-router ext ${sub} <uid>`)
+      process.exit(1)
+    }
+    const opts = sub === 'toggle' ? {} : { enabled: sub === 'enable' }
+    const updated = toggleInstalledExtension(uid, opts)
+    console.log(`[${updated.ide}] ${updated.name} enabled=${updated.enabled}`)
+    return
+  }
+
+  console.error(`Unknown ext subcommand: ${sub}. Use: list, enable, disable, toggle`)
+  process.exit(1)
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2)
   if (!cmd || cmd === '-h' || cmd === '--help') {
@@ -94,19 +237,23 @@ async function main() {
 
   if (cmd === 'install') return cmdInstall(rest)
   if (cmd === 'doctor') return cmdDoctor()
+  if (cmd === 'plugin' || cmd === 'plugins') return cmdPlugin(rest)
+  if (cmd === 'ext' || cmd === 'extensions') return cmdExt(rest)
 
   if (cmd === 'status') {
     const cfg = loadConfig()
-    const health = new HealthStore().snapshot(Object.keys(cfg.backends))
+    const effectiveBackends = getEffectiveBackends(cfg)
+    const health = new HealthStore().snapshot(Object.keys(effectiveBackends))
     const quota = await fetchQuotaSnapshot(cfg.backends.local || {}, { force: true })
     const ledger = readLedgerSummary()
-    console.log(JSON.stringify({ dataDir: getDataDir(), statusLine: formatStatusLine({ config: cfg, quota, health }), config: cfg, quota, health, ledger }, null, 2))
+    console.log(JSON.stringify({ version: getVersion(), dataDir: getDataDir(), statusLine: formatStatusLine({ config: cfg, quota, health }), config: cfg, backends: effectiveBackends, quota, health, ledger }, null, 2))
     return
   }
 
   if (cmd === 'statusline') {
     const cfg = loadConfig()
-    const health = new HealthStore().snapshot(Object.keys(cfg.backends))
+    const effectiveBackends = getEffectiveBackends(cfg)
+    const health = new HealthStore().snapshot(Object.keys(effectiveBackends))
     const quota = await fetchQuotaSnapshot(cfg.backends.local || {})
     console.log(formatStatusLine({ config: cfg, quota, health }))
     return
@@ -219,19 +366,21 @@ async function main() {
   if (cmd === 'delegate') {
     let tier = 'medium'
     let cwd = process.cwd()
+    let rehydrate = false
     const promptParts = []
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--tier' && rest[i + 1]) tier = rest[++i]
       else if (rest[i] === '--cwd' && rest[i + 1]) cwd = rest[++i]
+      else if (rest[i] === '--rehydrate') rehydrate = true
       else promptParts.push(rest[i])
     }
-    const res = await runWithFailover({ tier, cwd, prompt: promptParts.join(' ') })
+    const res = await runWithFailover({ tier, cwd, rehydrate, prompt: promptParts.join(' ') })
     if (!res.ok) {
       console.error(res.error)
       process.exit(1)
     }
     console.log(res.output)
-    console.error(`\n[executed by ${res.backend} (${res.vendor}) in ${res.ms}ms]`)
+    console.error(`\n[executed by ${res.backend} (${res.vendor})${res.cached ? ' · cached' : ''} in ${res.ms}ms]`)
     return
   }
 

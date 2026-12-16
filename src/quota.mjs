@@ -119,7 +119,7 @@ function queryCodexAppServer(timeoutMs = 4500) {
           jsonrpc: '2.0',
           id: 1,
           method: 'initialize',
-          params: { clientInfo: { name: 'anvil-router', version: '0.2.0' } },
+          params: { clientInfo: { name: 'anvil-router', version: '0.3.0' } },
         }) + '\n',
       )
     } catch {

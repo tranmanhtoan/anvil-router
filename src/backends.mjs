@@ -21,17 +21,43 @@ export function augmentedEnv(baseEnv = process.env) {
   return { ...baseEnv, PATH: parts.join(delimiter) }
 }
 
+const MAX_STREAM_BYTES = 2 * 1024 * 1024 // 2MB cap per stream
+
+export function parseRetryAfter(headerVal, now = Date.now()) {
+  if (headerVal === null || headerVal === undefined) return 0
+  const raw = String(headerVal).trim()
+  if (!raw) return 0
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const secs = Number(raw)
+    return Number.isFinite(secs) && secs > 0 ? now + Math.ceil(secs * 1000) : 0
+  }
+  const parsed = Date.parse(raw)
+  return Number.isFinite(parsed) && parsed > now ? parsed : 0
+}
+
 export function spawnWithStdin(cmd, args, { cwd, stdinText, timeoutMs = 120000, env = augmentedEnv() } = {}) {
   return new Promise((resolve) => {
     let stdout = ''
     let stderr = ''
+    let stdoutBytes = 0
+    let stderrBytes = 0
+    let stdoutTruncated = false
+    let stderrTruncated = false
     let settled = false
-    const child = spawn(cmd, args, {
-      cwd,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    let killTimer = null
+    let child
+    try {
+      child = spawn(cmd, args, {
+        cwd,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+    } catch (err) {
+      settled = true
+      resolve({ ok: false, code: 127, signal: null, stdout, stderr: err instanceof Error ? err.message : String(err) })
+      return
+    }
 
     const timer = setTimeout(() => {
       if (settled) return
@@ -39,22 +65,64 @@ export function spawnWithStdin(cmd, args, { cwd, stdinText, timeoutMs = 120000, 
       try {
         child.kill('SIGTERM')
       } catch {}
+      killTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL')
+        } catch {}
+      }, 2000)
+      killTimer.unref?.()
       resolve({ ok: false, code: 124, signal: 'SIGTERM', stdout, stderr: (stderr + '\nTimed out').trim() })
     }, timeoutMs)
 
     child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString('utf8')
+      if (stdoutTruncated) return
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+      if (stdoutBytes + buf.length > MAX_STREAM_BYTES) {
+        const remain = MAX_STREAM_BYTES - stdoutBytes
+        if (remain > 0) stdout += buf.subarray(0, remain).toString('utf8')
+        stdout += '\n[stdout truncated at 2MB]'
+        stdoutBytes = MAX_STREAM_BYTES
+        stdoutTruncated = true
+      } else {
+        stdout += buf.toString('utf8')
+        stdoutBytes += buf.length
+      }
     })
     child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString('utf8')
+      if (stderrTruncated) return
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+      if (stderrBytes + buf.length > MAX_STREAM_BYTES) {
+        const remain = MAX_STREAM_BYTES - stderrBytes
+        if (remain > 0) stderr += buf.subarray(0, remain).toString('utf8')
+        stderr += '\n[stderr truncated at 2MB]'
+        stderrBytes = MAX_STREAM_BYTES
+        stderrTruncated = true
+      } else {
+        stderr += buf.toString('utf8')
+        stderrBytes += buf.length
+      }
+    })
+    child.on('exit', () => {
+      if (killTimer) {
+        clearTimeout(killTimer)
+        killTimer = null
+      }
     })
     child.on('error', (err) => {
+      if (killTimer) {
+        clearTimeout(killTimer)
+        killTimer = null
+      }
       if (settled) return
       settled = true
       clearTimeout(timer)
       resolve({ ok: false, code: 127, signal: null, stdout, stderr: err.message })
     })
     child.on('close', (code, signal) => {
+      if (killTimer) {
+        clearTimeout(killTimer)
+        killTimer = null
+      }
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -117,7 +185,8 @@ async function runOpenAiCompatible({ baseUrl, apiKey, model, prompt, systemPromp
     })
     const text = await res.text()
     if (!res.ok) {
-      return { ok: false, code: res.status, output: '', error: `HTTP ${res.status}: ${text.slice(0, 500)}` }
+      const resetAt = parseRetryAfter(res.headers?.get?.('retry-after'))
+      return { ok: false, code: res.status, output: '', error: `HTTP ${res.status}: ${text.slice(0, 500)}`, resetAt }
     }
     const data = JSON.parse(text)
     const content = data?.choices?.[0]?.message?.content ?? ''
@@ -157,7 +226,8 @@ async function runAnthropicApi({ baseUrl, apiKey, model, prompt, systemPrompt, t
     })
     const text = await res.text()
     if (!res.ok) {
-      return { ok: false, code: res.status, output: '', error: `HTTP ${res.status}: ${text.slice(0, 500)}` }
+      const resetAt = parseRetryAfter(res.headers?.get?.('retry-after'))
+      return { ok: false, code: res.status, output: '', error: `HTTP ${res.status}: ${text.slice(0, 500)}`, resetAt }
     }
     const data = JSON.parse(text)
     const content = Array.isArray(data?.content)
@@ -272,6 +342,74 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
       systemPrompt,
       timeoutMs,
     })
+  }
+
+  if (backendCfg?.kind === 'openai-compatible') {
+    const apiKey = backendCfg.apiKeyEnv ? (process.env[backendCfg.apiKeyEnv] || '') : ''
+    if (backendCfg.apiKeyEnv && !apiKey) {
+      return { ok: false, code: 401, output: '', error: `Missing ${backendCfg.apiKeyEnv} (HTTP 401)` }
+    }
+    return runOpenAiCompatible({
+      baseUrl: backendCfg.baseUrl,
+      apiKey,
+      model: tierModel || 'default',
+      prompt,
+      systemPrompt,
+      timeoutMs,
+    })
+  }
+
+  if (backendCfg?.kind === 'anthropic-api') {
+    const apiKey = backendCfg.apiKeyEnv ? (process.env[backendCfg.apiKeyEnv] || '') : ''
+    if (backendCfg.apiKeyEnv && !apiKey) {
+      return { ok: false, code: 401, output: '', error: `Missing ${backendCfg.apiKeyEnv} (HTTP 401)` }
+    }
+    return runAnthropicApi({
+      baseUrl: backendCfg.baseUrl,
+      apiKey,
+      model: tierModel || 'claude-3-5-haiku-latest',
+      prompt,
+      systemPrompt,
+      timeoutMs,
+    })
+  }
+
+  if (backendCfg?.kind === 'local') {
+    const probed = await probeLocalServer(backendCfg)
+    if (!probed.available) {
+      return {
+        ok: false,
+        code: 1,
+        output: '',
+        error: `Local plugin "${backendId}" server unavailable (${backendCfg.baseUrl || 'auto-probe'})`,
+      }
+    }
+    return runOpenAiCompatible({
+      baseUrl: probed.baseUrl,
+      apiKey: 'local',
+      model: tierModel || probed.model,
+      prompt,
+      systemPrompt,
+      timeoutMs,
+    })
+  }
+
+  if (backendCfg?.kind === 'cli' && backendCfg.command) {
+    const args = Array.isArray(backendCfg.args) ? backendCfg.args : []
+    const res = await spawnWithStdin(backendCfg.command, args, {
+      cwd,
+      stdinText: fullPrompt,
+      timeoutMs,
+    })
+    return {
+      ok: res.ok,
+      code: res.code,
+      signal: res.signal,
+      output: res.stdout.trim(),
+      error: res.ok ? '' : (res.stderr.trim() || res.stdout.trim() || `${backendId} exited with code ${res.code}`),
+      model: tierModel || backendId,
+      usage: null,
+    }
   }
 
   return { ok: false, code: 1, output: '', error: `Unknown engine: ${backendId}` }

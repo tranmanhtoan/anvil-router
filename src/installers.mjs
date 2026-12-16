@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
@@ -140,9 +140,51 @@ export function getInstallStatus({ home = homedir() } = {}) {
     }
     if (target === 'codex') {
       const p = join(home, '.codex', 'config.toml')
-      const txt = existsSync(p) ? readFileSync(p, 'utf8') : ''
+      let txt = ''
+      try {
+        if (existsSync(p)) txt = readFileSync(p, 'utf8')
+      } catch {
+        // ignore unreadable config
+      }
       return { target, installed: /\[mcp_servers\.anvil_router\]/.test(txt), path: p }
     }
     return { target, installed: false, path: '' }
   })
+}
+
+export function uninstallTarget(target, { home = homedir() } = {}) {
+  if (!SUPPORTED_TARGETS.includes(target)) {
+    throw new Error(`Unsupported target "${target}". Supported: ${SUPPORTED_TARGETS.join(', ')}`)
+  }
+  if (target === 'antigravity') {
+    const dir = join(home, '.gemini', 'config', 'plugins', 'anvil-router')
+    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true })
+    return { target, removed: true, path: dir }
+  }
+  if (target === 'cursor' || target === 'claude-code' || target === 'kiro') {
+    const filePath =
+      target === 'cursor'
+        ? join(home, '.cursor', 'mcp.json')
+        : target === 'claude-code'
+          ? join(home, '.claude.json')
+          : join(home, '.kiro', 'settings', 'mcp.json')
+    if (existsSync(filePath)) {
+      const current = readJsonOrDefault(filePath, {})
+      if (current.mcpServers && current.mcpServers['anvil-router']) {
+        delete current.mcpServers['anvil-router']
+        writeFileSync(filePath, JSON.stringify(current, null, 2) + '\n', 'utf8')
+      }
+    }
+    return { target, removed: true, path: filePath }
+  }
+  if (target === 'codex') {
+    const filePath = join(home, '.codex', 'config.toml')
+    if (existsSync(filePath)) {
+      const existing = readFileSync(filePath, 'utf8')
+      const next = existing.replace(/\n?\[mcp_servers\.anvil_router\][\s\S]*?(?=\n\[|$)/m, '').trimEnd()
+      writeFileSync(filePath, next ? `${next}\n` : '', 'utf8')
+    }
+    return { target, removed: true, path: filePath }
+  }
+  return { target, removed: false, path: '' }
 }

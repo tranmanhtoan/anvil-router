@@ -1,7 +1,7 @@
 // Health, Probation & Track-Record state machine ported from Anvil (core-broker/src/team/health.rs).
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ensureDataDir, getDataDir } from './config.mjs'
+import { atomicWriteFileSync, getDataDir } from './config.mjs'
 import { FailureClass } from './classify.mjs'
 
 const TRANSIENT_THRESHOLD = 3
@@ -47,8 +47,7 @@ export class HealthStore {
 
   _save() {
     try {
-      ensureDataDir(this.dataDir)
-      writeFileSync(this.path, JSON.stringify(this.data, null, 2) + '\n', 'utf8')
+      atomicWriteFileSync(this.path, JSON.stringify(this.data, null, 2) + '\n')
     } catch {
       // non-fatal
     }

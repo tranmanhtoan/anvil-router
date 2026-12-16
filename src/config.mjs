@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, normalize, resolve, sep } from 'node:path'
+import { dirname, join, normalize, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const IS_WIN = process.platform === 'win32'
 
@@ -14,6 +15,7 @@ export const DEFAULT_CONFIG = {
   enabled: true,
   writeMode: false,
   dlpMode: 'redact', // 'redact' | 'local-only' | 'block'
+  dlpRehydrateCli: false,
   language: 'vi', // 'vi' | 'en'
   compactMode: false,
   reserveGuard: true,
@@ -21,9 +23,12 @@ export const DEFAULT_CONFIG = {
   priorityMode: false,
   repoUrl: 'https://github.com/tranmanhtoan/anvil-router',
   allowLocalToCloudFailover: false, // Ported from Anvil AC 34: local never leaks to cloud unless explicitly allowed
+  autoRouting: { enabled: true, stickyAffinityTtlMs: 600000, banditMinSamples: 5 },
+  cache: { enabled: true, ttlMs: 300000, maxEntries: 100 },
   // Cloud-first across all tiers, Local LLM as final fallback
   routingOrder: ['codex', 'claude', 'openai', 'anthropic', 'local'],
   timeoutMs: 120000,
+  plugins: null,
   backends: {
     codex: {
       enabled: true,
@@ -76,6 +81,36 @@ export function ensureDataDir(dataDir = getDataDir()) {
   return dataDir
 }
 
+export function atomicWriteFileSync(filePath, content) {
+  mkdirSync(dirname(filePath), { recursive: true })
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`
+  try {
+    writeFileSync(tmpPath, content, 'utf8')
+    renameSync(tmpPath, filePath)
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath)
+    } catch {
+      // ignore cleanup errors
+    }
+    throw err
+  }
+}
+
+let _cachedVersion = null
+
+export function getVersion() {
+  if (_cachedVersion !== null) return _cachedVersion
+  try {
+    const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url))
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    _cachedVersion = typeof pkg?.version === 'string' && pkg.version ? pkg.version : '0.0.0'
+  } catch {
+    _cachedVersion = '0.0.0'
+  }
+  return _cachedVersion
+}
+
 function deepMerge(base, patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return structuredClone(base)
   const out = structuredClone(base)
@@ -107,7 +142,18 @@ export function saveConfig(patch, dataDir = getDataDir()) {
   const current = loadConfig(dataDir)
   const next = deepMerge(current, patch)
   const cfgPath = join(dataDir, 'config.json')
-  writeFileSync(cfgPath, JSON.stringify(next, null, 2) + '\n', 'utf8')
+  atomicWriteFileSync(cfgPath, JSON.stringify(next, null, 2) + '\n')
+  return next
+}
+
+export function writeConfig(fullConfig, dataDir = getDataDir()) {
+  ensureDataDir(dataDir)
+  const next = deepMerge(DEFAULT_CONFIG, fullConfig)
+  if (fullConfig && typeof fullConfig.plugins === 'object' && fullConfig.plugins !== null && !Array.isArray(fullConfig.plugins)) {
+    next.plugins = structuredClone(fullConfig.plugins)
+  }
+  const cfgPath = join(dataDir, 'config.json')
+  atomicWriteFileSync(cfgPath, JSON.stringify(next, null, 2) + '\n')
   return next
 }
 

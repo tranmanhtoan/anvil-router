@@ -175,9 +175,256 @@
     }
     .toast.show { display: block; }
 
-    /* IDE / Plugin Manager Drawer */
-    .drawer { display: none; }
-    .drawer.open { display: block; }
+    /* Skills & Plugins Modal Overlay */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(0, 0, 0, 0.56);
+      backdrop-filter: blur(2px);
+      align-items: center;
+      justify-content: center;
+      padding: 14px 10px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-dialog {
+      width: 100%;
+      max-width: 470px;
+      max-height: calc(100vh - 28px);
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-card);
+      border: 1px solid var(--bd-1);
+      border-radius: 14px;
+      padding: 14px 15px 12px;
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
+      overflow: hidden;
+    }
+    .modal-body {
+      overflow-y: auto;
+      padding-right: 2px;
+      flex: 1 1 auto;
+    }
+    .drawer-sub {
+      font-size: 12px;
+      color: var(--fg-2);
+      margin: -2px 0 10px;
+      line-height: 1.45;
+    }
+    .drawer-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 3px;
+      padding: 3px;
+      border-radius: 8px;
+      background: var(--bg-elev);
+      margin-bottom: 9px;
+    }
+    .ext-search-row {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 7px;
+    }
+    .ext-search-row .form-input { flex: 1 1 auto; }
+    .ext-search-row .form-select { width: 122px; flex-shrink: 0; }
+    .ide-badge {
+      font-size: 9.5px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--bg-elev);
+      color: var(--fg-2);
+      border: 1px solid var(--bd-1);
+    }
+    .state-badge {
+      font-size: 9.5px;
+      font-weight: 650;
+      padding: 1px 6px;
+      border-radius: 999px;
+    }
+    .state-badge.on { color: var(--green); background: rgba(74, 222, 128, 0.12); }
+    .state-badge.off { color: var(--fg-3); background: var(--bg-elev); }
+    .ext-desc {
+      margin-top: 5px;
+      font-size: 11px;
+      color: var(--fg-2);
+      line-height: 1.4;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .drawer-tab {
+      border: 0;
+      background: transparent;
+      color: var(--fg-2);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 5px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .drawer-tab.active {
+      background: var(--tab-active-bg);
+      color: var(--tab-active-fg);
+    }
+    .plugin-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .drawer-footer {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px solid var(--bd-2);
+      flex-shrink: 0;
+    }
+    .close-pill-btn {
+      border: 1px solid var(--bd-1);
+      background: var(--bg-elev);
+      color: var(--fg-1);
+      border-radius: 8px;
+      padding: 5px 14px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .close-pill-btn:hover { border-color: var(--blue); }
+    .plugin-list {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .plugin-card {
+      background: var(--bg-app);
+      border: 1px solid var(--bd-1);
+      border-radius: 11px;
+      padding: 11px 12px;
+      transition: border-color 140ms ease;
+    }
+    .plugin-card.enabled {
+      border-color: rgba(74, 222, 128, 0.42);
+    }
+    .plugin-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .plugin-title-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+    .plugin-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--fg-1);
+    }
+    .kind-badge {
+      font-size: 10px;
+      font-weight: 650;
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      letter-spacing: 0.01em;
+    }
+    .kind-badge.mcp { color: var(--blue); border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.1); }
+    .kind-badge.plugin { color: var(--green); border-color: rgba(74, 222, 128, 0.45); background: rgba(74, 222, 128, 0.1); }
+    .kind-badge.skill { color: var(--amber); border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.1); }
+    .kind-badge.backend { color: var(--purple); border-color: rgba(192, 132, 252, 0.45); background: rgba(192, 132, 252, 0.1); }
+    .plugin-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .ghost-icon-btn {
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--fg-2);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .ghost-icon-btn:hover { background: var(--bg-elev); color: var(--fg-1); }
+    .ghost-icon-btn.danger { color: var(--red); }
+    .ghost-icon-btn.danger:hover { background: rgba(248, 113, 113, 0.14); color: var(--red); }
+    .plugin-desc {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--fg-2);
+      line-height: 1.45;
+    }
+    .plugin-meta {
+      margin-top: 5px;
+      font-size: 10.5px;
+      color: var(--fg-3);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .plugin-form {
+      display: none;
+      flex-direction: column;
+      gap: 7px;
+      padding: 10px;
+      margin-bottom: 9px;
+      border-radius: 10px;
+      background: var(--bg-app);
+      border: 1px solid var(--bd-1);
+    }
+    .plugin-form.open { display: flex; }
+    .form-row {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 7px;
+    }
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .form-field label {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--fg-2);
+    }
+    .form-input, .form-select, .form-textarea {
+      width: 100%;
+      padding: 5px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--bd-1);
+      background: var(--bg-card);
+      color: var(--fg-1);
+      font-family: var(--font);
+      font-size: 11.5px;
+      outline: none;
+    }
+    .form-input:focus, .form-select:focus, .form-textarea:focus {
+      border-color: var(--blue);
+    }
+    .form-textarea { resize: vertical; min-height: 48px; }
+    .form-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 6px;
+      margin-top: 2px;
+    }
     .ide-row {
       display: flex;
       align-items: center;
@@ -188,7 +435,8 @@
     }
     .ide-row:last-child { border-bottom: 0; padding-bottom: 0; }
     .ide-name { font-weight: 600; font-size: 12px; }
-    .ide-path { font-size: 10px; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+    .ide-path { font-size: 10px; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+    .mini-btn.danger { color: var(--red); border-color: rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.1); }
 
     /* Control Grid (Agent Router style) */
     .master-pill {
@@ -361,6 +609,23 @@
     }
     .f-pill.active { background: var(--tab-active-bg); color: var(--tab-active-fg); }
 
+    .act-stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 7px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--bd-2);
+      font-size: 10.5px;
+      color: var(--fg-2);
+    }
+    .act-stat {
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: var(--bg-elev);
+      border: 1px solid var(--bd-2);
+    }
+    .act-stat strong { color: var(--fg-1); font-weight: 650; }
     .act-row {
       display: flex;
       align-items: center;
@@ -408,14 +673,162 @@
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-    <!-- IDE / Plugin Manager Drawer (toggled by Puzzle icon) -->
-    <section id="ide-drawer" class="card drawer">
-      <div class="card-head">
-        <span class="card-kicker" data-i18n="ideManager">QUẢN LÝ IDE &amp; PLUGIN (5 CÔNG CỤ)</span>
-        <button id="btn-close-ide" class="mini-btn">✕</button>
-      </div>
-      <div id="ide-list"></div>
-    </section>
+    <!-- Skills & Plugins / IDE Manager Modal Overlay (toggled by Puzzle icon) -->
+    <div id="ide-drawer" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-plugins-title">
+      <section class="modal-dialog">
+        <div class="card-head" style="margin-bottom:6px;flex-shrink:0">
+          <span id="modal-plugins-title" class="card-kicker" style="text-transform:none;font-size:14.5px;font-weight:700;color:var(--fg-1);letter-spacing:0">
+            <span data-i18n="pluginsTitle">Skills &amp; Tiện ích</span>
+            <span id="plugins-tip" class="tip">!</span>
+          </span>
+          <button id="btn-close-ide" class="ghost-icon-btn" title="Đóng" style="font-size:15px">✕</button>
+        </div>
+        <div class="drawer-sub" data-i18n="pluginsSubtitle" style="flex-shrink:0">Chỉ bật mục cần dùng — áp dụng khi mở chat mới hoặc làm mới MCP.</div>
+
+        <div class="drawer-tabs" role="tablist" style="flex-shrink:0">
+          <button id="tab-plugins" class="drawer-tab active" data-drawer-tab="plugins">
+            <span data-i18n="tabPlugins">Tiện ích</span> <span id="plugin-count">(0)</span>
+          </button>
+          <button id="tab-installed" class="drawer-tab" data-drawer-tab="installed">
+            <span data-i18n="tabInstalled">Đã cài IDE</span> <span id="ext-count">(0)</span>
+          </button>
+          <button id="tab-ides" class="drawer-tab" data-drawer-tab="ides">
+            <span data-i18n="tabIdes">Cài đặt (5)</span>
+          </button>
+        </div>
+
+        <div class="modal-body">
+          <!-- Plugins Tab -->
+          <div id="pane-plugins">
+            <div class="plugin-toolbar">
+              <div class="filter-pills">
+                <button type="button" class="f-pill active" data-plugin-kind="all" data-i18n="filterAll">Tất cả</button>
+                <button type="button" class="f-pill" data-plugin-kind="mcp">MCP</button>
+                <button type="button" class="f-pill" data-plugin-kind="plugin">Plugin</button>
+                <button type="button" class="f-pill" data-plugin-kind="skill">Skill</button>
+                <button type="button" class="f-pill" data-plugin-kind="backend">Backend</button>
+              </div>
+              <button type="button" id="btn-add-plugin" class="mini-btn primary" data-i18n="addPlugin">+ Thêm</button>
+            </div>
+            <form id="plugin-form" class="plugin-form">
+              <div class="form-row">
+                <div class="form-field">
+                  <label for="pf-id" data-i18n="fieldId">ID</label>
+                  <input id="pf-id" class="form-input" placeholder="my-plugin" required />
+                </div>
+                <div class="form-field">
+                  <label for="pf-name" data-i18n="fieldName">Tên hiển thị</label>
+                  <input id="pf-name" class="form-input" placeholder="My Plugin" required />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-field">
+                  <label for="pf-kind" data-i18n="fieldKind">Loại</label>
+                  <select id="pf-kind" class="form-select">
+                    <option value="mcp">MCP</option>
+                    <option value="plugin">Plugin</option>
+                    <option value="skill">Skill</option>
+                    <option value="backend">Backend</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="pf-repo" data-i18n="fieldRepo">GitHub / URL</label>
+                  <input id="pf-repo" class="form-input" placeholder="https://github.com/..." />
+                </div>
+              </div>
+              <div class="form-field">
+                <label for="pf-desc" data-i18n="fieldDesc">Mô tả</label>
+                <textarea id="pf-desc" class="form-textarea" placeholder="Mô tả công dụng của plugin..."></textarea>
+              </div>
+              <div id="pf-cmd-row" class="form-row">
+                <div class="form-field">
+                  <label for="pf-cmd" data-i18n="fieldCmd">Lệnh (Command)</label>
+                  <input id="pf-cmd" class="form-input" placeholder="npx" />
+                </div>
+                <div class="form-field">
+                  <label for="pf-args" data-i18n="fieldArgs">Tham số (Args)</label>
+                  <input id="pf-args" class="form-input" placeholder="-y @upstash/context7-mcp" />
+                </div>
+              </div>
+              <div id="pf-inst-row" class="form-field" style="display:none">
+                <label for="pf-inst" data-i18n="fieldInstructions">Hướng dẫn nạp cho AI (Instructions)</label>
+                <textarea id="pf-inst" class="form-textarea" placeholder="Quy trình hoặc chỉ dẫn sẽ được nạp khi bật plugin..."></textarea>
+              </div>
+              <div id="pf-backend-rows" style="display:none;flex-direction:column;gap:7px">
+                <div class="form-row">
+                  <div class="form-field">
+                    <label for="pf-transport" data-i18n="fieldTransport">Giao thức</label>
+                    <select id="pf-transport" class="form-select">
+                      <option value="openai-compatible">OpenAI-compatible API</option>
+                      <option value="anthropic-api">Anthropic API</option>
+                      <option value="cli">CLI</option>
+                      <option value="local">Local Server</option>
+                    </select>
+                  </div>
+                  <div class="form-field">
+                    <label for="pf-vendor" data-i18n="fieldVendor">Vendor</label>
+                    <input id="pf-vendor" class="form-input" placeholder="deepseek" />
+                  </div>
+                </div>
+                <div class="form-row">
+                  <div class="form-field">
+                    <label for="pf-baseurl" data-i18n="fieldBaseUrl">Base URL</label>
+                    <input id="pf-baseurl" class="form-input" placeholder="https://api.deepseek.com/v1" />
+                  </div>
+                  <div class="form-field">
+                    <label for="pf-apikeyenv" data-i18n="fieldApiKeyEnv">Biến API Key</label>
+                    <input id="pf-apikeyenv" class="form-input" placeholder="DEEPSEEK_API_KEY" />
+                  </div>
+                </div>
+                <div class="form-field">
+                  <label for="pf-model" data-i18n="fieldModel">Model</label>
+                  <input id="pf-model" class="form-input" placeholder="deepseek-chat" />
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="button" id="btn-cancel-plugin" class="mini-btn" data-i18n="cancel">Huỷ</button>
+                <button type="submit" id="btn-save-plugin" class="mini-btn primary" data-i18n="save">Lưu</button>
+              </div>
+            </form>
+            <div id="plugin-list" class="plugin-list"></div>
+          </div>
+
+          <!-- Installed IDE Extensions Tab -->
+          <div id="pane-installed" style="display:none">
+            <div class="ext-search-row">
+              <input id="ext-search" class="form-input" placeholder="Tìm skill, plugin, MCP..." />
+              <select id="ext-ide-filter" class="form-select">
+                <option value="all">Tất cả IDE</option>
+                <option value="antigravity">Antigravity</option>
+                <option value="cursor">Cursor</option>
+                <option value="claude-code">Claude Code</option>
+                <option value="kiro">Kiro</option>
+                <option value="codex">Codex</option>
+              </select>
+            </div>
+            <div class="plugin-toolbar">
+              <div class="filter-pills">
+                <button type="button" class="f-pill active" data-ext-kind="all" data-i18n="filterAll">Tất cả</button>
+                <button type="button" class="f-pill" data-ext-kind="plugin">Plugin</button>
+                <button type="button" class="f-pill" data-ext-kind="mcp">MCP</button>
+                <button type="button" class="f-pill" data-ext-kind="skill">Skill</button>
+              </div>
+              <span id="ext-summary" style="font-size:10.5px;color:var(--fg-2)"></span>
+            </div>
+            <div id="ext-list" class="plugin-list"></div>
+          </div>
+
+          <!-- IDEs Tab -->
+          <div id="pane-ides" style="display:none">
+            <div id="ide-list"></div>
+          </div>
+        </div>
+
+        <div class="drawer-footer">
+          <button id="btn-footer-close" class="close-pill-btn" data-i18n="close">Đóng</button>
+        </div>
+      </section>
+    </div>
 
     <!-- Active Conversation Card -->
     <section class="card">
@@ -520,6 +933,7 @@
           <button class="f-pill" data-filter="dlp">DLP</button>
         </div>
       </div>
+      <div id="act-stats" class="act-stats"></div>
       <div id="act-list"></div>
     </section>
   </div>
@@ -528,6 +942,39 @@
     const I18N = {
       vi: {
         ideManager: 'QUẢN LÝ IDE & PLUGIN (5 CÔNG CỤ)',
+        pluginsTitle: 'Skills & Tiện ích',
+        pluginsSubtitle: 'Chỉ bật mục cần dùng — áp dụng khi mở chat mới hoặc làm mới MCP.',
+        addPlugin: '+ Thêm',
+        tabPlugins: 'Tiện ích',
+        tabInstalled: 'Đã cài IDE',
+        tabIdes: 'Cài đặt (5)',
+        extSearchPlaceholder: 'Tìm skill, plugin, MCP...',
+        allIdes: 'Tất cả IDE',
+        statusOn: 'Đang bật',
+        statusOff: 'Đang tắt',
+        protectedLabel: 'Hệ thống',
+        noInstalledExt: 'Không tìm thấy skill, plugin hay MCP nào phù hợp.',
+        fieldId: 'ID',
+        fieldName: 'Tên hiển thị',
+        fieldKind: 'Loại',
+        fieldRepo: 'GitHub / URL',
+        fieldDesc: 'Mô tả',
+        fieldCmd: 'Lệnh (Command)',
+        fieldArgs: 'Tham số (Args)',
+        fieldInstructions: 'Hướng dẫn nạp cho AI (Instructions)',
+        fieldTransport: 'Giao thức',
+        fieldVendor: 'Vendor',
+        fieldBaseUrl: 'Base URL',
+        fieldApiKeyEnv: 'Biến API Key',
+        fieldModel: 'Model',
+        save: 'Lưu',
+        cancel: 'Huỷ',
+        close: 'Đóng',
+        editTip: 'Sửa plugin',
+        deleteTip: 'Xoá plugin',
+        uninstall: 'Gỡ',
+        noPlugins: 'Chưa có plugin nào. Bấm "+ Thêm" để tạo mới.',
+        needMcpReload: 'MCP server anvil-router đang chạy bản cũ trong bộ nhớ. Hãy bấm làm mới/tải lại MCP server (hoặc tắt rồi bật lại plugin Anvil Router trong Plugins Manager) để nạp danh sách Skills & Tiện ích mới.',
         activeSession: 'HỘI THOẠI ĐANG CHỌN',
         sessionTip: 'Theo dõi các hội thoại gần nhất được Antigravity hooks ghi nhận.',
         globalSession: 'Toàn cục (Mọi hội thoại)',
@@ -562,6 +1009,10 @@
         primary: 'Ưu tiên #1',
         setTop: 'Lên đầu',
         enabledWord: 'đang bật',
+        statCache: 'Cache',
+        statSaved: 'Tiết kiệm',
+        statTokens: 'Tokens',
+        statCost: 'Ước tính',
         noCalls: 'Chưa có lượt gọi nào trong bộ lọc này.',
         compactOnTip: 'Đang bật chế độ tinh gọn (bấm để xem đầy đủ)',
         compactOffTip: 'Đang xem đầy đủ (bấm để bật chế độ tinh gọn)',
@@ -569,6 +1020,39 @@
       },
       en: {
         ideManager: 'IDE & PLUGIN MANAGER (5 CLIENTS)',
+        pluginsTitle: 'Skills & Plugins',
+        pluginsSubtitle: 'Only enable what you need — applies on new chat or MCP refresh.',
+        addPlugin: '+ Add',
+        tabPlugins: 'Extensions',
+        tabInstalled: 'Installed',
+        tabIdes: 'IDE Setup (5)',
+        extSearchPlaceholder: 'Search skills, plugins, MCPs...',
+        allIdes: 'All IDEs',
+        statusOn: 'On',
+        statusOff: 'Off',
+        protectedLabel: 'Core',
+        noInstalledExt: 'No matching installed skills, plugins, or MCPs.',
+        fieldId: 'ID',
+        fieldName: 'Display Name',
+        fieldKind: 'Kind',
+        fieldRepo: 'GitHub / URL',
+        fieldDesc: 'Description',
+        fieldCmd: 'Command',
+        fieldArgs: 'Arguments',
+        fieldInstructions: 'AI Instructions',
+        fieldTransport: 'Transport',
+        fieldVendor: 'Vendor',
+        fieldBaseUrl: 'Base URL',
+        fieldApiKeyEnv: 'API Key Env Var',
+        fieldModel: 'Model',
+        save: 'Save',
+        cancel: 'Cancel',
+        close: 'Close',
+        editTip: 'Edit plugin',
+        deleteTip: 'Delete plugin',
+        uninstall: 'Remove',
+        noPlugins: 'No plugins yet. Click "+ Add" to create one.',
+        needMcpReload: 'The anvil-router MCP server is still running an older in-memory process. Reload MCP servers (or toggle Anvil Router off/on in Plugins Manager) to load the new Skills & Plugins list.',
         activeSession: 'ACTIVE CONVERSATION',
         sessionTip: 'Tracks recent conversations reported by Antigravity hooks.',
         globalSession: 'Global (All conversations)',
@@ -603,6 +1087,10 @@
         primary: 'Primary',
         setTop: 'Top',
         enabledWord: 'enabled',
+        statCache: 'Cache',
+        statSaved: 'Saved',
+        statTokens: 'Tokens',
+        statCost: 'Est.',
         noCalls: 'No routed calls matching this filter.',
         compactOnTip: 'Compact mode ON (click to expand)',
         compactOffTip: 'Expanded view (click for compact mode)',
@@ -615,7 +1103,22 @@
     let toastTimer = null;
     let currentLang = 'vi';
     let currentFilter = 'all';
+    let currentPluginKind = 'all';
+    let currentExtKind = 'all';
+    let currentExtIde = 'all';
+    let currentExtQuery = '';
+    let currentDrawerTab = 'plugins';
+    let editingPluginId = null;
     let lastSnap = null;
+
+    function esc(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
 
     function t(key) {
       return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
@@ -707,8 +1210,29 @@
       return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     }
 
+    function fmtCompactNum(n) {
+      const v = Number(n) || 0;
+      if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+      if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+      return String(v);
+    }
+
     function renderActivity(ledger) {
       const recent = Array.isArray(ledger?.recent) ? ledger.recent : [];
+      const cacheHits = Number(ledger?.cacheHits) || 0;
+      const savedCalls = Number(ledger?.estimatedSavedCalls) || 0;
+      const inTok = Number(ledger?.totalInputTokens) || 0;
+      const outTok = Number(ledger?.totalOutputTokens) || 0;
+      const costUsd = Number(ledger?.estimatedCostUsd) || 0;
+      const statsEl = document.getElementById('act-stats');
+      if (statsEl) {
+        statsEl.innerHTML = [
+          `<span class="act-stat">${t('statCache')}: <strong>${cacheHits}</strong></span>`,
+          `<span class="act-stat">${t('statSaved')}: <strong>${savedCalls}</strong></span>`,
+          `<span class="act-stat">${t('statTokens')}: <strong>${fmtCompactNum(inTok)}/${fmtCompactNum(outTok)}</strong></span>`,
+          `<span class="act-stat">${t('statCost')}: <strong>$${costUsd.toFixed(4)}</strong></span>`,
+        ].join('');
+      }
       const filtered = recent.filter((r) => {
         if (currentFilter === 'review') return r.kind === 'cross_review';
         if (currentFilter === 'dlp') return (r.secretCount || 0) > 0 || r.dlpAction === 'block';
@@ -718,8 +1242,8 @@
       document.getElementById('act-list').innerHTML = filtered.length
         ? filtered.slice(0, 8).map((r) => `
             <div class="act-row">
-              <span class="act-task">${r.kind === 'cross_review' ? 'Review' : 'Task'} · ${r.task || '(untitled)'}</span>
-              <span class="pill ${r.ok ? 'ok' : 'err'}">${r.backend || r.dlpAction || 'err'}${r.ms ? ` · ${r.ms}ms` : ''}</span>
+              <span class="act-task">${r.kind === 'cross_review' ? 'Review' : 'Task'} · ${esc(r.task || '(untitled)')}</span>
+              <span class="pill ${r.ok ? 'ok' : 'err'}">${esc(r.backend || r.dlpAction || 'err')}${r.cachedHit || r.cached ? ' · cache' : ''}${r.ms ? ` · ${r.ms}ms` : ''}</span>
             </div>
           `).join('')
         : `<div class="empty">${t('noCalls')}</div>`;
@@ -750,21 +1274,112 @@
 
       if (snap.notice) showToast(snap.notice);
 
-      // IDE / Plugin Manager Drawer
+      // Skills & Plugins Modal
+      const hasPluginsApi = Array.isArray(snap.plugins);
+      const plugins = hasPluginsApi ? snap.plugins : [];
+      document.getElementById('plugin-count').textContent = `(${plugins.length})`;
+      document.getElementById('plugins-tip').title = t('pluginsSubtitle');
+
+      const visiblePlugins = currentPluginKind === 'all' ? plugins : plugins.filter((p) => p.kind === currentPluginKind);
+      const kindLabels = { mcp: 'MCP', plugin: 'Plugin', skill: 'Skill', backend: 'Backend' };
+      const pluginListEl = document.getElementById('plugin-list');
+      pluginListEl.innerHTML = !hasPluginsApi
+        ? `<div class="empty" style="padding:6px 2px;line-height:1.5">${t('needMcpReload')}</div>`
+        : visiblePlugins.length
+        ? visiblePlugins.map((p) => {
+            const metaParts = [];
+            if (p.kind === 'mcp' && p.command) metaParts.push([p.command, ...(p.args || [])].join(' '));
+            if (p.kind === 'backend') {
+              if (p.transport) metaParts.push(p.transport);
+              if (p.model) metaParts.push(p.model);
+              if (p.baseUrl) metaParts.push(p.baseUrl);
+              if (p.command) metaParts.push([p.command, ...(p.args || [])].join(' '));
+            }
+            const metaText = metaParts.join(' · ');
+            const showTrash = !p.builtInCatalog || p.installed || p.enabled;
+            return `
+              <div class="plugin-card ${p.enabled ? 'enabled' : ''}">
+                <div class="plugin-top">
+                  <span class="plugin-title-row">
+                    <span class="plugin-name">${esc(p.name)}</span>
+                    <span class="kind-badge ${esc(p.kind)}">${kindLabels[p.kind] || esc(p.kind)}</span>
+                    ${p.repoUrl ? `
+                      <button type="button" class="ghost-icon-btn" data-open-repo="${esc(p.repoUrl)}" title="${esc(p.repoUrl)}">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.93c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13v3.16c0 .31.21.66.79.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+                      </button>` : ''}
+                  </span>
+                  <span class="plugin-controls">
+                    <button type="button" class="ghost-icon-btn" data-edit-plugin="${esc(p.id)}" title="${t('editTip')}">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                    </button>
+                    ${showTrash ? `
+                      <button type="button" class="ghost-icon-btn danger" data-remove-plugin="${esc(p.id)}" data-uninstall-only="${p.builtInCatalog ? '1' : '0'}" title="${t('deleteTip')}">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                      </button>` : ''}
+                    <button type="button" class="switch" role="switch" aria-checked="${Boolean(p.enabled)}" data-toggle-plugin="${esc(p.id)}"></button>
+                  </span>
+                </div>
+                ${p.description ? `<div class="plugin-desc">${esc(p.description)}</div>` : ''}
+                ${metaText ? `<div class="plugin-meta">${esc(metaText)}</div>` : ''}
+              </div>
+            `;
+          }).join('')
+        : `<div class="empty">${t('noPlugins')}</div>`;
+
+      pluginListEl.querySelectorAll('[data-open-repo]').forEach((btn) => {
+        btn.onclick = () => sendRpc('ui/open-link', { url: btn.dataset.openRepo }).catch(() => showToast(btn.dataset.openRepo));
+      });
+      pluginListEl.querySelectorAll('[data-toggle-plugin]').forEach((btn) => {
+        btn.onclick = () => callAction('toggle_plugin', { id: btn.dataset.togglePlugin });
+      });
+      pluginListEl.querySelectorAll('[data-edit-plugin]').forEach((btn) => {
+        btn.onclick = () => {
+          const item = plugins.find((x) => x.id === btn.dataset.editPlugin);
+          if (item) openPluginForm(item);
+        };
+      });
+      pluginListEl.querySelectorAll('[data-remove-plugin]').forEach((btn) => {
+        btn.onclick = () => callAction('remove_plugin', {
+          id: btn.dataset.removePlugin,
+          value: btn.dataset.uninstallOnly === '1' ? 'uninstall' : 'delete',
+        });
+      });
+
+      // Installed IDE Extensions Tab
+      const hasInstalledApi = Array.isArray(snap.installedExtensions);
+      const installedExts = hasInstalledApi ? snap.installedExtensions : [];
+      document.getElementById('ext-count').textContent = `(${installedExts.length})`;
+      document.getElementById('ext-search').placeholder = t('extSearchPlaceholder');
+      const ideSelect = document.getElementById('ext-ide-filter');
+      if (ideSelect.options[0]) ideSelect.options[0].textContent = t('allIdes');
+      if (!hasInstalledApi) {
+        document.getElementById('ext-summary').textContent = '';
+        document.getElementById('ext-list').innerHTML = `<div class="empty" style="padding:6px 2px;line-height:1.5">${t('needMcpReload')}</div>`;
+      } else {
+        renderInstalledExtensions(installedExts);
+      }
+
+      // IDE Installer Tab
       const ideList = document.getElementById('ide-list');
       ideList.innerHTML = ideStatus.map((item) => `
         <div class="ide-row">
           <div>
-            <div class="ide-name">${item.target}</div>
-            <div class="ide-path">${item.path}</div>
+            <div class="ide-name">${esc(item.target)}</div>
+            <div class="ide-path">${esc(item.path)}</div>
           </div>
-          <button class="mini-btn ${item.installed ? 'ok' : ''}" data-install-ide="${item.target}">
-            ${item.installed ? `${t('installed')} · ${t('sync')}` : t('install')}
-          </button>
+          <div style="display:flex;align-items:center;gap:5px">
+            <button class="mini-btn ${item.installed ? 'ok' : ''}" data-install-ide="${esc(item.target)}">
+              ${item.installed ? `${t('installed')} · ${t('sync')}` : t('install')}
+            </button>
+            ${item.installed ? `<button class="mini-btn danger" data-uninstall-ide="${esc(item.target)}">${t('uninstall')}</button>` : ''}
+          </div>
         </div>
       `).join('');
       ideList.querySelectorAll('[data-install-ide]').forEach((btn) => {
         btn.onclick = () => callAction('install_ide', { value: btn.dataset.installIde });
+      });
+      ideList.querySelectorAll('[data-uninstall-ide]').forEach((btn) => {
+        btn.onclick = () => callAction('uninstall_ide', { value: btn.dataset.uninstallIde });
       });
 
       // Session Dropdown
@@ -837,29 +1452,31 @@
       }
 
       // Per-Agent Routing List
-      const order = Array.isArray(config.routingOrder) ? config.routingOrder : Object.keys(health);
-      const enabledCount = order.filter((id) => config.backends?.[id]?.enabled).length;
-      document.getElementById('chain-summary').textContent = `${enabledCount}/${order.length} ${t('enabledWord')}`;
+      const effectiveBackends = snap.backends || config.backends || {};
+      const order = Array.isArray(config.routingOrder) ? config.routingOrder : Object.keys(effectiveBackends);
+      const visibleOrder = order.filter((id) => effectiveBackends[id]);
+      const enabledCount = visibleOrder.filter((id) => effectiveBackends[id]?.enabled).length;
+      document.getElementById('chain-summary').textContent = `${enabledCount}/${visibleOrder.length} ${t('enabledWord')}`;
 
       const listEl = document.getElementById('agent-list');
-      listEl.innerHTML = order.map((id, idx) => {
-        const bCfg = config.backends?.[id] || {};
+      listEl.innerHTML = visibleOrder.map((id, idx) => {
+        const bCfg = effectiveBackends[id] || {};
         const enabled = Boolean(bCfg.enabled);
         const h = health[id] || { state: 'healthy', downForSec: 0 };
-        const color = !enabled ? 'var(--fg-3)' : h.state === 'down' ? 'var(--red)' : (BACKEND_COLORS[id] || 'var(--blue)');
+        const color = !enabled ? 'var(--fg-3)' : h.state === 'down' ? 'var(--red)' : (BACKEND_COLORS[id] || 'var(--purple)');
         const isPrimary = idx === 0 && enabled;
         return `
           <div class="agent-row">
             <div class="agent-left">
               <span class="dot" style="background:${color}"></span>
               <div>
-                <div class="agent-name">#${idx + 1} ${id}</div>
-                <div class="agent-meta">${bCfg.vendor || ''} · ${h.downForSec > 0 ? `down ${h.downForSec}s` : h.state}</div>
+                <div class="agent-name">#${idx + 1} ${esc(bCfg.name || id)}</div>
+                <div class="agent-meta">${esc(bCfg.vendor || '')} · ${h.downForSec > 0 ? `down ${h.downForSec}s` : esc(h.state)}</div>
               </div>
             </div>
             <div class="agent-actions">
-              <button class="mini-btn ${isPrimary ? 'primary' : ''}" data-promote="${id}">${isPrimary ? t('primary') : t('setTop')}</button>
-              <button class="switch" role="switch" aria-checked="${enabled}" data-toggle-backend="${id}"></button>
+              <button class="mini-btn ${isPrimary ? 'primary' : ''}" data-promote="${esc(id)}">${isPrimary ? t('primary') : t('setTop')}</button>
+              <button class="switch" role="switch" aria-checked="${enabled}" data-toggle-backend="${esc(id)}"></button>
             </div>
           </div>
         `;
@@ -890,6 +1507,104 @@
       }
     }
 
+    function syncPluginFormFields() {
+      const kind = document.getElementById('pf-kind').value;
+      const transport = document.getElementById('pf-transport').value;
+      document.getElementById('pf-cmd-row').style.display = (kind === 'mcp' || (kind === 'backend' && transport === 'cli')) ? 'grid' : 'none';
+      document.getElementById('pf-inst-row').style.display = (kind === 'plugin' || kind === 'skill') ? 'flex' : 'none';
+      document.getElementById('pf-backend-rows').style.display = kind === 'backend' ? 'flex' : 'none';
+    }
+
+    function openPluginForm(plugin = null) {
+      editingPluginId = plugin ? plugin.id : null;
+      const form = document.getElementById('plugin-form');
+      const idInput = document.getElementById('pf-id');
+      idInput.value = plugin?.id || '';
+      idInput.disabled = Boolean(plugin);
+      document.getElementById('pf-name').value = plugin?.name || '';
+      document.getElementById('pf-kind').value = plugin?.kind || 'mcp';
+      document.getElementById('pf-repo').value = plugin?.repoUrl || '';
+      document.getElementById('pf-desc').value = plugin?.description || '';
+      document.getElementById('pf-cmd').value = plugin?.command || '';
+      document.getElementById('pf-args').value = Array.isArray(plugin?.args) ? plugin.args.join(' ') : '';
+      document.getElementById('pf-inst').value = plugin?.instructions || '';
+      document.getElementById('pf-transport').value = plugin?.transport || 'openai-compatible';
+      document.getElementById('pf-vendor').value = plugin?.vendor || '';
+      document.getElementById('pf-baseurl').value = plugin?.baseUrl || '';
+      document.getElementById('pf-apikeyenv').value = plugin?.apiKeyEnv || '';
+      document.getElementById('pf-model').value = plugin?.model || '';
+      syncPluginFormFields();
+      setDrawerTab('plugins');
+      form.classList.add('open');
+      (plugin ? document.getElementById('pf-name') : idInput).focus();
+    }
+
+    function closePluginForm() {
+      editingPluginId = null;
+      document.getElementById('plugin-form').classList.remove('open');
+    }
+
+    function renderInstalledExtensions(list) {
+      const q = currentExtQuery.trim().toLowerCase();
+      const filtered = list.filter((x) => {
+        if (currentExtIde !== 'all' && x.ide !== currentExtIde) return false;
+        if (currentExtKind !== 'all' && x.kind !== currentExtKind) return false;
+        if (q) {
+          const hay = `${x.name} ${x.id} ${x.description || ''} ${x.ide} ${x.meta || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      const onCount = filtered.filter((x) => x.enabled).length;
+      document.getElementById('ext-summary').textContent = `${onCount}/${filtered.length} ${t('enabledWord')}`;
+
+      const kindLabels = { mcp: 'MCP', plugin: 'Plugin', skill: 'Skill' };
+      const ideLabels = { antigravity: 'Antigravity', cursor: 'Cursor', 'claude-code': 'Claude Code', kiro: 'Kiro', codex: 'Codex' };
+      const el = document.getElementById('ext-list');
+      el.innerHTML = filtered.length
+        ? filtered.map((x) => `
+            <div class="plugin-card ${x.enabled ? 'enabled' : ''}">
+              <div class="plugin-top">
+                <span class="plugin-title-row">
+                  <span class="plugin-name">${esc(x.name)}</span>
+                  <span class="kind-badge ${esc(x.kind)}">${kindLabels[x.kind] || esc(x.kind)}</span>
+                  <span class="ide-badge">${ideLabels[x.ide] || esc(x.ide)}</span>
+                </span>
+                <span class="plugin-controls">
+                  <span class="state-badge ${x.enabled ? 'on' : 'off'}">${x.enabled ? t('statusOn') : t('statusOff')}</span>
+                  ${x.protected
+                    ? `<span class="ide-badge">${t('protectedLabel')}</span>`
+                    : `<button type="button" class="switch" role="switch" aria-checked="${Boolean(x.enabled)}" data-toggle-ext="${esc(x.uid)}"></button>`}
+                </span>
+              </div>
+              ${x.description ? `<div class="ext-desc">${esc(x.description)}</div>` : ''}
+              ${x.meta ? `<div class="plugin-meta">${esc(x.meta)}</div>` : ''}
+            </div>
+          `).join('')
+        : `<div class="empty">${t('noInstalledExt')}</div>`;
+
+      el.querySelectorAll('[data-toggle-ext]').forEach((btn) => {
+        btn.onclick = () => callAction('toggle_installed_ext', { id: btn.dataset.toggleExt });
+      });
+    }
+
+    function setDrawerTab(tab) {
+      currentDrawerTab = tab;
+      document.getElementById('tab-plugins').classList.toggle('active', tab === 'plugins');
+      document.getElementById('tab-installed').classList.toggle('active', tab === 'installed');
+      document.getElementById('tab-ides').classList.toggle('active', tab === 'ides');
+      document.getElementById('pane-plugins').style.display = tab === 'plugins' ? 'block' : 'none';
+      document.getElementById('pane-installed').style.display = tab === 'installed' ? 'block' : 'none';
+      document.getElementById('pane-ides').style.display = tab === 'ides' ? 'block' : 'none';
+      document.getElementById('btn-add-plugin').style.display = tab === 'plugins' ? 'inline-flex' : 'none';
+    }
+
+    function closeDrawer() {
+      closePluginForm();
+      document.getElementById('ide-drawer').classList.remove('open');
+      document.getElementById('btn-plugins').classList.remove('active-blue');
+    }
+
     document.getElementById('btn-github').onclick = () => {
       const url = lastSnap?.config?.repoUrl || 'https://github.com/tranmanhtoan/anvil-router';
       sendRpc('ui/open-link', { url }).catch(() => showToast(url));
@@ -898,10 +1613,65 @@
       const drawer = document.getElementById('ide-drawer');
       const open = drawer.classList.toggle('open');
       document.getElementById('btn-plugins').classList.toggle('active-blue', open);
+      if (!open) closePluginForm();
     };
-    document.getElementById('btn-close-ide').onclick = () => {
-      document.getElementById('ide-drawer').classList.remove('open');
-      document.getElementById('btn-plugins').classList.remove('active-blue');
+    document.getElementById('btn-close-ide').onclick = closeDrawer;
+    document.getElementById('btn-footer-close').onclick = closeDrawer;
+    document.getElementById('ide-drawer').onclick = (ev) => {
+      if (ev.target === document.getElementById('ide-drawer')) closeDrawer();
+    };
+    document.getElementById('btn-add-plugin').onclick = () => openPluginForm(null);
+    document.getElementById('btn-cancel-plugin').onclick = closePluginForm;
+    document.getElementById('pf-kind').onchange = syncPluginFormFields;
+    document.getElementById('pf-transport').onchange = syncPluginFormFields;
+    document.querySelectorAll('[data-drawer-tab]').forEach((btn) => {
+      btn.onclick = () => setDrawerTab(btn.dataset.drawerTab);
+    });
+    document.querySelectorAll('[data-plugin-kind]').forEach((pill) => {
+      pill.onclick = () => {
+        currentPluginKind = pill.dataset.pluginKind;
+        document.querySelectorAll('[data-plugin-kind]').forEach((p) => p.classList.toggle('active', p === pill));
+        if (lastSnap) render(lastSnap);
+      };
+    });
+    document.querySelectorAll('[data-ext-kind]').forEach((pill) => {
+      pill.onclick = () => {
+        currentExtKind = pill.dataset.extKind;
+        document.querySelectorAll('[data-ext-kind]').forEach((p) => p.classList.toggle('active', p === pill));
+        if (lastSnap) renderInstalledExtensions(lastSnap.installedExtensions || []);
+      };
+    });
+    document.getElementById('ext-ide-filter').onchange = (ev) => {
+      currentExtIde = ev.target.value;
+      if (lastSnap) renderInstalledExtensions(lastSnap.installedExtensions || []);
+    };
+    document.getElementById('ext-search').oninput = (ev) => {
+      currentExtQuery = ev.target.value;
+      if (lastSnap) renderInstalledExtensions(lastSnap.installedExtensions || []);
+    };
+    document.getElementById('plugin-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const payload = {
+        id: document.getElementById('pf-id').value.trim(),
+        name: document.getElementById('pf-name').value.trim(),
+        kind: document.getElementById('pf-kind').value,
+        repoUrl: document.getElementById('pf-repo').value.trim(),
+        description: document.getElementById('pf-desc').value.trim(),
+        command: document.getElementById('pf-cmd').value.trim(),
+        args: document.getElementById('pf-args').value.trim(),
+        instructions: document.getElementById('pf-inst').value.trim(),
+        transport: document.getElementById('pf-transport').value,
+        vendor: document.getElementById('pf-vendor').value.trim(),
+        baseUrl: document.getElementById('pf-baseurl').value.trim(),
+        apiKeyEnv: document.getElementById('pf-apikeyenv').value.trim(),
+        model: document.getElementById('pf-model').value.trim(),
+      };
+      if (editingPluginId) {
+        await callAction('update_plugin', { id: editingPluginId, plugin: payload });
+      } else {
+        await callAction('add_plugin', { plugin: { ...payload, enabled: true } });
+      }
+      closePluginForm();
     };
     document.getElementById('btn-lang').onclick = () => callAction('set_language', { value: currentLang === 'vi' ? 'en' : 'vi' });
     document.getElementById('btn-compact').onclick = () => callAction('toggle_compact');
@@ -914,10 +1684,10 @@
     document.querySelectorAll('.seg-opt').forEach((opt) => {
       opt.onclick = () => callAction('set_dlp_mode', { value: opt.dataset.dlp });
     });
-    document.querySelectorAll('.f-pill').forEach((pill) => {
+    document.querySelectorAll('[data-filter]').forEach((pill) => {
       pill.onclick = () => {
         currentFilter = pill.dataset.filter;
-        document.querySelectorAll('.f-pill').forEach((p) => p.classList.toggle('active', p === pill));
+        document.querySelectorAll('[data-filter]').forEach((p) => p.classList.toggle('active', p === pill));
         if (lastSnap) renderActivity(lastSnap.ledger);
       };
     });

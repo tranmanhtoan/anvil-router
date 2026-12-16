@@ -2,7 +2,7 @@
   "mcpServers": {
     "anvil-router": {
       "command": "node",
-      "args": ["${PLUGIN_ROOT}/bin/mcp-server.mjs"],
+      "args": ["${PLUGIN_ROOT}/bin/mcp-server.mjs", "--mcp-app"],
       "tools": {
         "delegate_task": {
           "eager": true

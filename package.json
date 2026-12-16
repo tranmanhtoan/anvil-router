@@ -1,6 +1,6 @@
 {
   "name": "anvil-router",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Zero-dependency, IDE-agnostic MCP Agent Router with Deterministic Secret Redaction, Local LLM Fallback, Cross-Vendor Failover, and Cross-Model Review.",
   "type": "module",
   "license": "MIT",

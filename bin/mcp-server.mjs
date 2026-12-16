@@ -5,9 +5,11 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { getDataDir, loadConfig, saveConfig } from '../src/config.mjs'
+import { getDataDir, getVersion, loadConfig, saveConfig } from '../src/config.mjs'
 import { HealthStore } from '../src/health.mjs'
-import { getInstallStatus, installTargets, SUPPORTED_TARGETS } from '../src/installers.mjs'
+import { discoverInstalledExtensions, toggleInstalledExtension } from '../src/ide-discovery.mjs'
+import { getInstallStatus, installTargets, SUPPORTED_TARGETS, uninstallTarget } from '../src/installers.mjs'
+import { addPlugin, getBackendPluginsMap, listPlugins, removePlugin, setPluginEnabled, togglePlugin, updatePlugin } from '../src/plugins.mjs'
 import { fetchQuotaSnapshot, formatStatusLine } from '../src/quota.mjs'
 import { crossReview, readLedgerSummary, runWithFailover } from '../src/router.mjs'
 
@@ -15,6 +17,29 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = resolve(HERE, '..')
 const APP_URI = 'ui://anvil-router/panel.html'
 const APP_HTML_PATH = join(HERE, '..', 'app', 'panel.html')
+
+const MCP_APP_TOOL_NAMES = new Set(['open_anvil_router', 'anvil_router_app_action'])
+let isMcpAppEnabled = process.argv.includes('--mcp-app') || process.env.ANVIL_MCP_APP === '1'
+
+function detectMcpAppFromInit(params) {
+  if (!params || typeof params !== 'object') return false
+  if (params.capabilities?.experimental?.['com.google.antigravity/ui']) return true
+  if (params.capabilities?.ui) return true
+  if (typeof params.clientInfo?.name === 'string' && /antigravity/i.test(params.clientInfo.name)) return true
+  return false
+}
+
+async function getLiveQuotaIfNeeded(cfg) {
+  if (!cfg?.reserveGuard) return null
+  try {
+    return await Promise.race([
+      fetchQuotaSnapshot(cfg.backends?.local || {}),
+      new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
+    ])
+  } catch {
+    return null
+  }
+}
 
 function readRecentSessions(dataDir) {
   try {
@@ -32,18 +57,23 @@ function readRecentSessions(dataDir) {
 async function buildSnapshot(notice = '', { forceQuota = false } = {}) {
   const dataDir = getDataDir()
   const config = loadConfig(dataDir)
+  const plugins = listPlugins(dataDir)
+  const effectiveBackends = { ...getBackendPluginsMap(config), ...(config.backends || {}) }
   const healthStore = new HealthStore(dataDir)
-  const backendIds = Object.keys(config.backends || {})
+  const backendIds = Object.keys(effectiveBackends)
   const health = healthStore.snapshot(backendIds)
   const quota = await fetchQuotaSnapshot(config.backends?.local || {}, { force: forceQuota })
   return {
     notice,
     statusLine: formatStatusLine({ config, quota, health }),
     config,
+    backends: effectiveBackends,
+    plugins,
     health,
     quota,
     sessions: readRecentSessions(dataDir),
     ideStatus: getInstallStatus(),
+    installedExtensions: discoverInstalledExtensions(),
     ledger: readLedgerSummary(dataDir),
   }
 }
@@ -66,18 +96,33 @@ async function handleAppAction(args = {}) {
     saveConfig({ dlpMode: val }, dataDir)
     return buildSnapshot(`DLP policy set to "${val}".`)
   }
-  if (action === 'toggle_backend' && args.backend && cfg.backends?.[args.backend]) {
+  if (action === 'toggle_backend' && args.backend) {
     const id = String(args.backend)
-    const nextEnabled = !cfg.backends[id].enabled
-    saveConfig({ backends: { [id]: { enabled: nextEnabled } } }, dataDir)
-    return buildSnapshot(`${id} ${nextEnabled ? 'enabled' : 'disabled'}.`)
+    if (cfg.backends?.[id]) {
+      const nextEnabled = !cfg.backends[id].enabled
+      saveConfig({ backends: { [id]: { enabled: nextEnabled } } }, dataDir)
+      return buildSnapshot(`${id} ${nextEnabled ? 'enabled' : 'disabled'}.`)
+    }
+    const pluginBackends = getBackendPluginsMap(cfg)
+    if (pluginBackends[id]) {
+      const updated = togglePlugin(id, dataDir)
+      return buildSnapshot(`${updated.name} ${updated.enabled ? 'enabled' : 'disabled'}.`)
+    }
   }
-  if (action === 'promote_backend' && args.backend && cfg.backends?.[args.backend]) {
+  if (action === 'promote_backend' && args.backend) {
     const id = String(args.backend)
-    const currentOrder = Array.isArray(cfg.routingOrder) ? cfg.routingOrder : Object.keys(cfg.backends)
-    const nextOrder = [id, ...currentOrder.filter((x) => x !== id)]
-    saveConfig({ routingOrder: nextOrder, backends: { [id]: { enabled: true } } }, dataDir)
-    return buildSnapshot(`${id} set as primary agent.`)
+    const effective = { ...getBackendPluginsMap(cfg), ...(cfg.backends || {}) }
+    if (effective[id]) {
+      const currentOrder = Array.isArray(cfg.routingOrder) ? cfg.routingOrder : Object.keys(effective)
+      const nextOrder = [id, ...currentOrder.filter((x) => x !== id)]
+      if (cfg.backends?.[id]) {
+        saveConfig({ routingOrder: nextOrder, backends: { [id]: { enabled: true } } }, dataDir)
+      } else {
+        setPluginEnabled(id, true, dataDir)
+        saveConfig({ routingOrder: nextOrder }, dataDir)
+      }
+      return buildSnapshot(`${id} set as primary agent.`)
+    }
   }
   if (action === 'set_language') {
     const lang = args.value === 'en' ? 'en' : 'vi'
@@ -102,6 +147,73 @@ async function handleAppAction(args = {}) {
       return buildSnapshot(`Installed anvil-router into ${args.value}.`)
     } catch (err) {
       return buildSnapshot(`Install failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  if (action === 'uninstall_ide' && args.value && SUPPORTED_TARGETS.includes(args.value)) {
+    try {
+      uninstallTarget(args.value)
+      return buildSnapshot(`Removed anvil-router from ${args.value}.`)
+    } catch (err) {
+      return buildSnapshot(`Uninstall failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  if (action === 'add_plugin') {
+    try {
+      const created = addPlugin(args.plugin || args, dataDir)
+      return buildSnapshot(cfg.language === 'vi' ? `Đã thêm plugin "${created.name}".` : `Added plugin "${created.name}".`)
+    } catch (err) {
+      return buildSnapshot(err instanceof Error ? err.message : String(err))
+    }
+  }
+  if (action === 'update_plugin') {
+    try {
+      const targetId = args.id || args.plugin?.id
+      const updated = updatePlugin(targetId, args.plugin || args, dataDir)
+      return buildSnapshot(cfg.language === 'vi' ? `Đã cập nhật plugin "${updated.name}".` : `Updated plugin "${updated.name}".`)
+    } catch (err) {
+      return buildSnapshot(err instanceof Error ? err.message : String(err))
+    }
+  }
+  if (action === 'remove_plugin') {
+    try {
+      const uninstallOnly = args.value === 'uninstall'
+      const removed = removePlugin(args.id || args.value, dataDir, { uninstallOnly })
+      const msg = removed.uninstalledOnly
+        ? (cfg.language === 'vi' ? `Đã gỡ cài đặt "${removed.name}".` : `Uninstalled "${removed.name}".`)
+        : (cfg.language === 'vi' ? `Đã xoá plugin "${removed.name}".` : `Removed plugin "${removed.name}".`)
+      return buildSnapshot(msg)
+    } catch (err) {
+      return buildSnapshot(err instanceof Error ? err.message : String(err))
+    }
+  }
+  if (action === 'toggle_plugin') {
+    try {
+      const updated = togglePlugin(args.id || args.value, dataDir)
+      const stateText = cfg.language === 'vi'
+        ? (updated.enabled ? 'đã bật' : 'đã tắt')
+        : (updated.enabled ? 'enabled' : 'disabled')
+      return buildSnapshot(`${updated.name}: ${stateText}.`)
+    } catch (err) {
+      return buildSnapshot(err instanceof Error ? err.message : String(err))
+    }
+  }
+  if (action === 'enable_plugin' || action === 'disable_plugin') {
+    try {
+      const updated = setPluginEnabled(args.id || args.value, action === 'enable_plugin', dataDir)
+      return buildSnapshot(`${updated.name} ${updated.enabled ? 'enabled' : 'disabled'}.`)
+    } catch (err) {
+      return buildSnapshot(err instanceof Error ? err.message : String(err))
+    }
+  }
+  if (action === 'toggle_installed_ext') {
+    try {
+      const updated = toggleInstalledExtension(args.id || args.value)
+      const stateText = cfg.language === 'vi'
+        ? (updated.enabled ? 'đã bật' : 'đã tắt')
+        : (updated.enabled ? 'enabled' : 'disabled')
+      return buildSnapshot(`[${updated.ide}] ${updated.name}: ${stateText}.`)
+    } catch (err) {
+      return buildSnapshot(err instanceof Error ? err.message : String(err))
     }
   }
   if (action === 'reset_health') {
@@ -138,8 +250,7 @@ const TOOLS = [
         },
         preferredBackend: {
           type: 'string',
-          enum: ['codex', 'claude', 'openai', 'anthropic', 'local'],
-          description: 'Optional preferred backend. Setting "local" enforces local-only execution (never leaks to cloud).',
+          description: 'Optional preferred backend or backend plugin ID (e.g. codex, claude, openai, anthropic, local, or custom plugin ID). Setting "local" enforces local-only execution.',
         },
       },
       required: ['tier', 'prompt'],
@@ -217,6 +328,8 @@ const TOOLS = [
         action: { type: 'string' },
         value: { type: 'string' },
         backend: { type: 'string' },
+        id: { type: 'string' },
+        plugin: { type: 'object' },
       },
       required: ['action'],
     },
@@ -238,6 +351,7 @@ function formatDelegateResult(res) {
     `vendor=${res.vendor}`,
     res.model ? `model=${res.model}` : '',
     `mode=${res.writeMode ? 'write' : 'read-only'}`,
+    res.cached ? 'cached=true' : '',
     `ms=${res.ms}`,
     res.dlp?.secretCount ? `dlp=${res.dlp.action}(${res.dlp.secretCount})` : '',
   ].filter(Boolean)
@@ -257,6 +371,9 @@ export async function handleRpcRequest(req) {
   if (method === 'notifications/initialized' || id === undefined) return null
 
   if (method === 'initialize') {
+    if (detectMcpAppFromInit(params)) {
+      isMcpAppEnabled = true
+    }
     return {
       jsonrpc: '2.0',
       id,
@@ -264,11 +381,11 @@ export async function handleRpcRequest(req) {
         protocolVersion: params?.protocolVersion || '2025-03-26',
         capabilities: {
           tools: {},
-          resources: {},
+          ...(isMcpAppEnabled ? { resources: {} } : {}),
         },
         serverInfo: {
           name: 'anvil-router',
-          version: '0.1.0',
+          version: getVersion(),
         },
       },
     }
@@ -279,10 +396,14 @@ export async function handleRpcRequest(req) {
   }
 
   if (method === 'tools/list') {
-    return { jsonrpc: '2.0', id, result: { tools: TOOLS } }
+    const tools = isMcpAppEnabled ? TOOLS : TOOLS.filter((t) => !MCP_APP_TOOL_NAMES.has(t.name))
+    return { jsonrpc: '2.0', id, result: { tools } }
   }
 
   if (method === 'resources/list') {
+    if (!isMcpAppEnabled) {
+      return { jsonrpc: '2.0', id, result: { resources: [] } }
+    }
     return {
       jsonrpc: '2.0',
       id,
@@ -300,7 +421,7 @@ export async function handleRpcRequest(req) {
   }
 
   if (method === 'resources/read') {
-    if (params?.uri === APP_URI) {
+    if (isMcpAppEnabled && params?.uri === APP_URI) {
       const html = readFileSync(APP_HTML_PATH, 'utf8')
       return {
         jsonrpc: '2.0',
@@ -323,7 +444,17 @@ export async function handleRpcRequest(req) {
     const name = params?.name
     const args = params?.arguments || {}
 
+    if (MCP_APP_TOOL_NAMES.has(name) && !isMcpAppEnabled) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Tool "${name}" requires MCP App mode (--mcp-app)` },
+      }
+    }
+
     if (name === 'delegate_task') {
+      const cfg = loadConfig(getDataDir())
+      const quota = await getLiveQuotaIfNeeded(cfg)
       const res = await runWithFailover({
         kind: 'delegate',
         tier: args.tier || 'medium',
@@ -332,11 +463,14 @@ export async function handleRpcRequest(req) {
         cwd: args.cwd,
         preferredBackend: args.preferredBackend,
         allowedWorkspaces: Array.isArray(args._workspaces) ? args._workspaces : [],
+        quota,
       })
       return { jsonrpc: '2.0', id, result: formatDelegateResult(res) }
     }
 
     if (name === 'cross_review') {
+      const cfg = loadConfig(getDataDir())
+      const quota = await getLiveQuotaIfNeeded(cfg)
       const res = await crossReview({
         authorVendor: args.authorVendor || 'google',
         cwd: args.cwd,
@@ -345,6 +479,7 @@ export async function handleRpcRequest(req) {
         focus: args.focus,
         tier: args.tier || 'hard',
         allowedWorkspaces: Array.isArray(args._workspaces) ? args._workspaces : [],
+        quota,
       })
       return { jsonrpc: '2.0', id, result: formatDelegateResult(res) }
     }

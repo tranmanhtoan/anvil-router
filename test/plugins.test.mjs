@@ -1,0 +1,387 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { handleRpcRequest } from '../bin/mcp-server.mjs'
+import { loadConfig } from '../src/config.mjs'
+import { discoverInstalledExtensions, toggleInstalledExtension } from '../src/ide-discovery.mjs'
+import { getInstallStatus, installTargets, uninstallTarget } from '../src/installers.mjs'
+import {
+  addPlugin,
+  getEnabledInstructionPlugins,
+  getPlugin,
+  listPlugins,
+  removePlugin,
+  setPluginEnabled,
+  togglePlugin,
+  updatePlugin,
+} from '../src/plugins.mjs'
+import { runWithFailover } from '../src/router.mjs'
+
+function makeTmpDir(prefix = 'anvil-plugins-') {
+  return mkdtempSync(join(tmpdir(), prefix))
+}
+
+test('default starter plugins are present, disabled by default, and stay deleted after removePlugin', () => {
+  const dataDir = makeTmpDir()
+  const fakeHome = makeTmpDir('anvil-home-')
+  try {
+    const initial = listPlugins(dataDir, { home: fakeHome })
+    assert.ok(initial.length >= 7)
+    const ids = initial.map((p) => p.id)
+    assert.ok(ids.includes('context7'))
+    assert.ok(ids.includes('codegraph'))
+    assert.ok(ids.includes('superpowers'))
+    assert.ok(ids.includes('frontend-design'))
+    assert.ok(ids.includes('ponytail'))
+    assert.ok(ids.includes('sequential-thinking'))
+    assert.ok(ids.includes('playwright'))
+    assert.equal(initial.every((p) => p.enabled === false), true)
+
+    removePlugin('frontend-design', dataDir, { home: fakeHome })
+    assert.equal(getPlugin('frontend-design', dataDir, { home: fakeHome }), null)
+    assert.equal(listPlugins(dataDir, { home: fakeHome }).some((p) => p.id === 'frontend-design'), false)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+    rmSync(fakeHome, { recursive: true, force: true })
+  }
+})
+
+test('plugin CRUD: add, edit, enable, disable, toggle, and remove sync to real Antigravity runtime paths', () => {
+  const dataDir = makeTmpDir()
+  const fakeHome = makeTmpDir('anvil-home-')
+  const opts = { home: fakeHome, allowNetworkClone: false }
+  try {
+    // 1. MCP plugin writes/removes entry in ~/.gemini/antigravity/mcp_config.json
+    setPluginEnabled('context7', true, dataDir, opts)
+    const mcpPath = join(fakeHome, '.gemini', 'antigravity', 'mcp_config.json')
+    assert.equal(existsSync(mcpPath), true)
+    assert.equal(JSON.parse(readFileSync(mcpPath, 'utf8')).mcpServers.context7.command, 'npx')
+
+    setPluginEnabled('context7', false, dataDir, opts)
+    assert.equal(JSON.parse(readFileSync(mcpPath, 'utf8')).mcpServers.context7, undefined)
+
+    // 2. Skill plugin creates SKILL.md, moves to .disabled on disable, and deletes on remove
+    const created = addPlugin(
+      {
+        id: 'my-skill',
+        name: 'My Custom Skill',
+        kind: 'skill',
+        description: 'Helpful coding skill',
+        repoUrl: 'https://github.com/example/my-skill',
+        instructions: 'Always write unit tests.',
+        enabled: false,
+      },
+      dataDir,
+      opts,
+    )
+    assert.equal(created.id, 'my-skill')
+    assert.equal(created.enabled, false)
+
+    const skillFile = join(fakeHome, '.gemini', 'antigravity', 'skills', 'my-skill', 'SKILL.md')
+    const disabledSkillDir = join(fakeHome, '.gemini', 'antigravity', 'skills', '.disabled', 'my-skill')
+
+    const enabled = setPluginEnabled('my-skill', true, dataDir, opts)
+    assert.equal(enabled.enabled, true)
+    assert.equal(existsSync(skillFile), true)
+    assert.ok(readFileSync(skillFile, 'utf8').includes('Always write unit tests.'))
+    assert.equal(getEnabledInstructionPlugins(loadConfig(dataDir)).some((p) => p.id === 'my-skill'), true)
+
+    const edited = updatePlugin('my-skill', { name: 'Updated Skill', description: 'New desc' }, dataDir, opts)
+    assert.equal(edited.name, 'Updated Skill')
+    assert.equal(edited.description, 'New desc')
+    assert.equal(edited.enabled, true)
+
+    const toggled = togglePlugin('my-skill', dataDir, opts)
+    assert.equal(toggled.enabled, false)
+    assert.equal(existsSync(skillFile), false)
+    assert.equal(existsSync(disabledSkillDir), true)
+
+    const removed = removePlugin('my-skill', dataDir, opts)
+    assert.equal(removed.id, 'my-skill')
+    assert.equal(getPlugin('my-skill', dataDir, opts), null)
+    assert.equal(existsSync(disabledSkillDir), false)
+
+    // 3. Plugin kind creates plugin.json + rules/AGENTS.md and uninstallOnly keeps catalog card
+    setPluginEnabled('superpowers', true, dataDir, opts)
+    const pluginManifest = join(fakeHome, '.gemini', 'config', 'plugins', 'superpowers', 'plugin.json')
+    assert.equal(existsSync(pluginManifest), true)
+
+    removePlugin('superpowers', dataDir, { ...opts, uninstallOnly: true })
+    assert.equal(existsSync(pluginManifest), false)
+    assert.equal(getPlugin('superpowers', dataDir, opts)?.enabled, false)
+
+    // 4. Ponytail multi-directory skill toggle in ~/.gemini/config/skills/
+    const cfgSkillsBase = join(fakeHome, '.gemini', 'config', 'skills')
+    mkdirSync(join(cfgSkillsBase, 'ponytail'), { recursive: true })
+    mkdirSync(join(cfgSkillsBase, 'ponytail-review'), { recursive: true })
+    writeFileSync(join(cfgSkillsBase, 'ponytail', 'SKILL.md'), '# Ponytail\n', 'utf8')
+    writeFileSync(join(cfgSkillsBase, 'ponytail-review', 'SKILL.md'), '# Review\n', 'utf8')
+
+    assert.equal(getPlugin('ponytail', dataDir, opts)?.installed, true)
+    setPluginEnabled('ponytail', false, dataDir, opts)
+    assert.equal(existsSync(join(cfgSkillsBase, 'ponytail')), false)
+    assert.equal(existsSync(join(cfgSkillsBase, '.disabled', 'ponytail', 'SKILL.md')), true)
+    assert.equal(existsSync(join(cfgSkillsBase, '.disabled', 'ponytail-review', 'SKILL.md')), true)
+
+    setPluginEnabled('ponytail', true, dataDir, opts)
+    assert.equal(existsSync(join(cfgSkillsBase, 'ponytail', 'SKILL.md')), true)
+    assert.equal(existsSync(join(cfgSkillsBase, 'ponytail-review', 'SKILL.md')), true)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+    rmSync(fakeHome, { recursive: true, force: true })
+  }
+})
+
+test('plugin validation rejects reserved IDs, invalid kinds, invalid URLs, and incomplete backend configs', () => {
+  const dataDir = makeTmpDir()
+  try {
+    assert.throws(() => addPlugin({ id: 'codex', name: 'Bad', kind: 'mcp' }, dataDir), /reserved/i)
+    assert.throws(() => addPlugin({ id: 'bad id!', name: 'Bad', kind: 'mcp' }, dataDir), /Plugin ID/i)
+    assert.throws(() => addPlugin({ id: 'bad-kind', name: 'Bad', kind: 'invalid' }, dataDir), /Invalid plugin kind/i)
+    assert.throws(() => addPlugin({ id: 'bad-url', name: 'Bad', kind: 'mcp', repoUrl: 'ftp://example.com' }, dataDir), /Invalid URL/i)
+    assert.throws(() => addPlugin({ id: 'bad-api', name: 'Bad', kind: 'backend', transport: 'openai-compatible' }, dataDir), /requires a baseUrl/i)
+    assert.throws(() => addPlugin({ id: 'bad-cli', name: 'Bad', kind: 'backend', transport: 'cli' }, dataDir), /requires a command/i)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('backend plugin integrates with routingOrder and runWithFailover (respecting enable/disable/remove)', async () => {
+  const dataDir = makeTmpDir()
+  const wsDir = makeTmpDir('anvil-ws-')
+  try {
+    addPlugin(
+      {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        kind: 'backend',
+        transport: 'openai-compatible',
+        vendor: 'deepseek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        apiKeyEnv: 'DEEPSEEK_API_KEY',
+        model: 'deepseek-chat',
+        enabled: true,
+      },
+      dataDir,
+    )
+
+    const cfg = loadConfig(dataDir)
+    const dsIdx = cfg.routingOrder.indexOf('deepseek')
+    const localIdx = cfg.routingOrder.indexOf('local')
+    assert.ok(dsIdx >= 0 && dsIdx < localIdx, 'cloud backend plugin should be ordered before local')
+
+    const res = await runWithFailover({
+      tier: 'medium',
+      prompt: 'Hello plugin',
+      cwd: wsDir,
+      allowedWorkspaces: [wsDir],
+      preferredBackend: 'deepseek',
+      dataDir,
+      executor: async (backendId, backendCfg) => ({
+        ok: true,
+        code: 0,
+        output: `handled by ${backendId}:${backendCfg.model}`,
+        error: '',
+        model: backendCfg.model,
+      }),
+    })
+    assert.equal(res.ok, true)
+    assert.equal(res.backend, 'deepseek')
+    assert.equal(res.vendor, 'deepseek')
+    assert.equal(res.output, 'handled by deepseek:deepseek-chat')
+
+    setPluginEnabled('deepseek', false, dataDir)
+    const resAfterDisable = await runWithFailover({
+      tier: 'medium',
+      prompt: 'Hello after disable',
+      cwd: wsDir,
+      allowedWorkspaces: [wsDir],
+      preferredBackend: 'deepseek',
+      dataDir,
+      executor: async (backendId) => ({
+        ok: true,
+        code: 0,
+        output: `handled by ${backendId}`,
+        error: '',
+        model: 'm',
+      }),
+    })
+    assert.equal(resAfterDisable.ok, true)
+    assert.notEqual(resAfterDisable.backend, 'deepseek')
+
+    removePlugin('deepseek', dataDir)
+    assert.equal(loadConfig(dataDir).routingOrder.includes('deepseek'), false)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+    rmSync(wsDir, { recursive: true, force: true })
+  }
+})
+
+test('MCP app actions support add_plugin, update_plugin, toggle_plugin, disable_plugin, enable_plugin, remove_plugin', async () => {
+  const dataDir = makeTmpDir()
+  const prev = process.env.ANVIL_ROUTER_DATA_DIR
+  process.env.ANVIL_ROUTER_DATA_DIR = dataDir
+  try {
+    await handleRpcRequest({
+      id: 9,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26', clientInfo: { name: 'antigravity' } },
+    })
+    const added = await handleRpcRequest({
+      id: 10,
+      method: 'tools/call',
+      params: {
+        name: 'anvil_router_app_action',
+        arguments: {
+          action: 'add_plugin',
+          plugin: { id: 'demo-mcp', name: 'Demo MCP', kind: 'mcp', command: 'npx', args: '-y demo-mcp', enabled: true },
+        },
+      },
+    })
+    const addedPlugins = added.result.structuredContent.plugins
+    assert.equal(addedPlugins.some((p) => p.id === 'demo-mcp' && p.enabled === true), true)
+
+    const updated = await handleRpcRequest({
+      id: 11,
+      method: 'tools/call',
+      params: {
+        name: 'anvil_router_app_action',
+        arguments: {
+          action: 'update_plugin',
+          id: 'demo-mcp',
+          plugin: { name: 'Demo MCP v2' },
+        },
+      },
+    })
+    assert.equal(updated.result.structuredContent.plugins.find((p) => p.id === 'demo-mcp').name, 'Demo MCP v2')
+
+    const toggled = await handleRpcRequest({
+      id: 12,
+      method: 'tools/call',
+      params: {
+        name: 'anvil_router_app_action',
+        arguments: { action: 'toggle_plugin', id: 'demo-mcp' },
+      },
+    })
+    assert.equal(toggled.result.structuredContent.plugins.find((p) => p.id === 'demo-mcp').enabled, false)
+
+    const removed = await handleRpcRequest({
+      id: 13,
+      method: 'tools/call',
+      params: {
+        name: 'anvil_router_app_action',
+        arguments: { action: 'remove_plugin', id: 'demo-mcp' },
+      },
+    })
+    assert.equal(removed.result.structuredContent.plugins.some((p) => p.id === 'demo-mcp'), false)
+  } finally {
+    if (prev === undefined) delete process.env.ANVIL_ROUTER_DATA_DIR
+    else process.env.ANVIL_ROUTER_DATA_DIR = prev
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('uninstallTarget removes installed IDE entries cleanly', () => {
+  const fakeHome = makeTmpDir('anvil-home-')
+  try {
+    installTargets(['all'], { projectRoot: process.cwd(), home: fakeHome, dryRun: false })
+    assert.equal(getInstallStatus({ home: fakeHome }).every((s) => s.installed), true)
+    for (const target of ['antigravity', 'cursor', 'claude-code', 'codex', 'kiro']) {
+      uninstallTarget(target, { home: fakeHome })
+    }
+    assert.equal(getInstallStatus({ home: fakeHome }).every((s) => !s.installed), true)
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true })
+  }
+})
+
+test('discoverInstalledExtensions and toggleInstalledExtension handle plugins, skills, JSON MCPs, and Codex TOML MCPs across IDEs', () => {
+  const fakeHome = makeTmpDir('anvil-ide-disc-')
+  try {
+    // Antigravity plugin (normal + protected anvil-router)
+    mkdirSync(join(fakeHome, '.gemini', 'config', 'plugins', 'cloudflare'), { recursive: true })
+    writeFileSync(
+      join(fakeHome, '.gemini', 'config', 'plugins', 'cloudflare', 'plugin.json'),
+      JSON.stringify({ name: 'cloudflare', displayName: 'Cloudflare', version: '1.2.0', description: 'CF tools' }),
+      'utf8',
+    )
+    mkdirSync(join(fakeHome, '.gemini', 'config', 'plugins', 'anvil-router'), { recursive: true })
+    writeFileSync(
+      join(fakeHome, '.gemini', 'config', 'plugins', 'anvil-router', 'plugin.json'),
+      JSON.stringify({ name: 'anvil-router', displayName: 'Anvil Router' }),
+      'utf8',
+    )
+
+    // Antigravity skill
+    mkdirSync(join(fakeHome, '.agents', 'skills', 'demo-skill'), { recursive: true })
+    writeFileSync(
+      join(fakeHome, '.agents', 'skills', 'demo-skill', 'SKILL.md'),
+      '---\nname: Demo Skill\ndescription: "Does demo things"\n---\n# Body\n',
+      'utf8',
+    )
+
+    // Cursor MCP JSON
+    mkdirSync(join(fakeHome, '.cursor'), { recursive: true })
+    writeFileSync(
+      join(fakeHome, '.cursor', 'mcp.json'),
+      JSON.stringify({ mcpServers: { context7: { command: 'npx', args: ['-y', '@upstash/context7-mcp'] } } }),
+      'utf8',
+    )
+
+    // Codex TOML MCP
+    mkdirSync(join(fakeHome, '.codex'), { recursive: true })
+    writeFileSync(
+      join(fakeHome, '.codex', 'config.toml'),
+      '[mcp_servers.demo_mcp]\ncommand = "node"\nargs = ["server.mjs"]\n',
+      'utf8',
+    )
+
+    const items = discoverInstalledExtensions({ home: fakeHome })
+    assert.equal(items.length, 5)
+
+    // Protected anvil-router cannot be disabled
+    const routerItem = items.find((x) => x.id === 'anvil-router')
+    assert.equal(routerItem.protected, true)
+    assert.throws(() => toggleInstalledExtension(routerItem.uid, { home: fakeHome }), /protected/i)
+
+    // Toggle plugin OFF -> moves to .disabled, then ON -> restores
+    const cf = items.find((x) => x.id === 'cloudflare')
+    assert.equal(cf.name, 'Cloudflare')
+    assert.equal(cf.enabled, true)
+    toggleInstalledExtension(cf.uid, { home: fakeHome })
+    assert.equal(existsSync(join(fakeHome, '.gemini', 'config', 'plugins', 'cloudflare')), false)
+    assert.equal(existsSync(join(fakeHome, '.gemini', 'config', 'plugins', '.disabled', 'cloudflare')), true)
+    toggleInstalledExtension(cf.uid, { home: fakeHome })
+    assert.equal(existsSync(join(fakeHome, '.gemini', 'config', 'plugins', 'cloudflare')), true)
+
+    // Toggle skill OFF -> moves to .disabled
+    const sk = items.find((x) => x.id === 'demo-skill')
+    assert.equal(sk.name, 'Demo Skill')
+    assert.equal(sk.description, 'Does demo things')
+    toggleInstalledExtension(sk.uid, { home: fakeHome })
+    assert.equal(existsSync(join(fakeHome, '.agents', 'skills', '.disabled', 'demo-skill')), true)
+
+    // Toggle Cursor JSON MCP OFF -> moves to _disabledMcpServers, then ON -> restores
+    const curMcp = items.find((x) => x.ide === 'cursor' && x.id === 'context7')
+    toggleInstalledExtension(curMcp.uid, { home: fakeHome })
+    const cursorOff = JSON.parse(readFileSync(join(fakeHome, '.cursor', 'mcp.json'), 'utf8'))
+    assert.equal(cursorOff.mcpServers.context7, undefined)
+    assert.equal(cursorOff._disabledMcpServers.context7.command, 'npx')
+    toggleInstalledExtension(curMcp.uid, { home: fakeHome })
+    const cursorOn = JSON.parse(readFileSync(join(fakeHome, '.cursor', 'mcp.json'), 'utf8'))
+    assert.equal(cursorOn.mcpServers.context7.command, 'npx')
+    assert.equal(cursorOn._disabledMcpServers, undefined)
+
+    // Toggle Codex TOML MCP OFF -> adds enabled = false, then ON -> removes it
+    const codexMcp = items.find((x) => x.ide === 'codex' && x.id === 'demo_mcp')
+    toggleInstalledExtension(codexMcp.uid, { home: fakeHome })
+    assert.ok(readFileSync(join(fakeHome, '.codex', 'config.toml'), 'utf8').includes('enabled = false'))
+    assert.equal(discoverInstalledExtensions({ home: fakeHome }).find((x) => x.uid === codexMcp.uid).enabled, false)
+    toggleInstalledExtension(codexMcp.uid, { home: fakeHome })
+    assert.equal(discoverInstalledExtensions({ home: fakeHome }).find((x) => x.uid === codexMcp.uid).enabled, true)
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true })
+  }
+})
