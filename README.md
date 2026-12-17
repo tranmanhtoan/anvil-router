@@ -17,19 +17,45 @@ Works out of the box (Node.js 18+, **0 npm dependencies**) across **Antigravity 
 4. **Cross-Model Review & Safe Autonomy**:
    - Auto-collects `git diff HEAD`, injects `.cursor/BUGBOT.md` / `BUGBOT.md` rubrics, supports 2-vendor + 3rd-arbiter `consensus` mode, shadow git checkpoints (`anvil-router rewind`), and worktree isolation.
 
-## Quick Start
+## Install on a New Machine
+
+Requires **Node.js 18+** (no `npm install` needed — 0 dependencies):
 
 ```bash
-# Check environment, CLIs, Local LLM servers, and DLP self-test
+git clone https://github.com/tranmanhtoan/anvil-router.git
+cd anvil-router
+
+# Verify environment, CLIs, Local LLM servers, and DLP self-test
 node bin/cli.mjs doctor
 
-# Preview installation for all 5 IDEs/CLIs (dry-run by default)
+# Preview installation (dry-run by default)
 node bin/cli.mjs install all
 
-# Apply installation to specific target(s)
+# Apply installation to Antigravity and/or other IDEs/CLIs
+node bin/cli.mjs install antigravity --apply
+# or all 5 targets:
 node bin/cli.mjs install antigravity cursor claude-code codex kiro --apply
 
-# Run automated test suite
+# Optional: expose `anvil-router` command globally
+npm link
+```
+
+Reload your IDE window (or reload plugins in Antigravity) after installing.
+
+## Update
+
+```bash
+cd anvil-router
+git pull origin main
+```
+
+- **Antigravity**: re-run `node bin/cli.mjs install antigravity --apply` (Antigravity loads a synced copy from `~/.gemini/config/plugins/anvil-router`), then reload Antigravity.
+- **Cursor / Claude Code / Codex CLI / Kiro**: configs point directly to `bin/mcp-server.mjs` in this repo — just restart the IDE/CLI after `git pull`.
+- Your local settings and ledger in `~/.anvil-router/` are preserved across updates.
+
+Run the test suite anytime to verify:
+
+```bash
 npm test
 ```
 
