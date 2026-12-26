@@ -163,6 +163,17 @@ function estimateCostUsd(usage, backendId, model = '') {
   return Number(((uncachedIn * inPerM + cached * cachePerM + out * outPerM) / 1_000_000).toFixed(6))
 }
 
+function deriveTaskLabel(task, redactedPrompt, kind = 'delegate') {
+  const raw = String(task || '').trim()
+  if (raw) {
+    const safe = dlpMod.scanAndRedact(raw, 'redact').text.replace(/\s+/g, ' ').trim()
+    if (safe) return safe.length > 120 ? `${safe.slice(0, 117)}...` : safe
+  }
+  const fromPrompt = String(redactedPrompt || '').trim().replace(/\s+/g, ' ')
+  if (fromPrompt) return fromPrompt.length > 100 ? `${fromPrompt.slice(0, 97)}...` : fromPrompt
+  return kind || 'task'
+}
+
 export function appendLedger(entry, dataDir = getDataDir()) {
   try {
     ensureDataDir(dataDir)
@@ -436,12 +447,13 @@ export async function runWithFailover({
         : 'allow'
 
   const taskClass = classifyTask(prompt, tier, kind)
+  const taskLabel = deriveTaskLabel(task, dlp.text, kind)
 
   if (combinedBlocked) {
     appendLedger(
       {
         kind,
-        task,
+        task: taskLabel,
         taskClass,
         ok: false,
         dlpAction: 'block',
@@ -486,7 +498,7 @@ export async function runWithFailover({
               tier,
               prompt: turnPrompt,
               systemPrompt,
-              task: `${task || 'loop'} (iter ${iteration})`,
+              task: `${taskLabel} (iter ${iteration})`,
               cwd: execCwd,
               preferredBackend,
               excludeVendor,
@@ -530,7 +542,7 @@ export async function runWithFailover({
           tier,
           prompt,
           systemPrompt,
-          task,
+          task: taskLabel,
           cwd: wtDir,
           preferredBackend,
           excludeVendor,
@@ -565,7 +577,7 @@ export async function runWithFailover({
     if (hasLoop) {
       if (dlp.vault) dlp.vault.destroy()
       if (sysDlp.vault) sysDlp.vault.destroy()
-      const cp = await createShadowCheckpoint(safeCwd, { dataDir, task })
+      const cp = await createShadowCheckpoint(safeCwd, { dataDir, task: taskLabel })
       return executeInDir(safeCwd, cp.created ? cp : null)
     }
   }
@@ -595,7 +607,7 @@ export async function runWithFailover({
       appendLedger(
         {
           kind,
-          task,
+          task: taskLabel,
           taskClass,
           tier,
           backend: hit.backend,
@@ -660,7 +672,7 @@ export async function runWithFailover({
 
   let checkpointInfo = null
   if (effectiveWriteMode && isolation !== 'worktree') {
-    const cp = await createShadowCheckpoint(safeCwd, { dataDir, task })
+    const cp = await createShadowCheckpoint(safeCwd, { dataDir, task: taskLabel })
     if (cp.created) checkpointInfo = cp
   }
 
@@ -733,7 +745,7 @@ export async function runWithFailover({
       appendLedger(
         {
           kind,
-          task,
+          task: taskLabel,
           taskClass,
           tier,
           backend: backendId,
@@ -792,7 +804,7 @@ export async function runWithFailover({
   appendLedger(
     {
       kind,
-      task,
+      task: taskLabel,
       taskClass,
       tier,
       backend: attempts[attempts.length - 1]?.backend || '',

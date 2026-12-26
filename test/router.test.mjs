@@ -424,3 +424,24 @@ test('runWithFailover supports worktree isolation and automatic shadow checkpoin
     rmSync(repoDir, { recursive: true, force: true })
   }
 })
+
+test('runWithFailover derives redacted ledger task label from prompt when task is empty', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'anvil-router-task-label-'))
+  try {
+    saveConfig({ dlpMode: 'redact', routingOrder: ['codex'] }, dir)
+    const res = await runWithFailover({
+      tier: 'easy',
+      prompt: 'Inspect auth\nwith key sk-proj-1234567890abcdefghijklmnop',
+      cwd: process.cwd(),
+      dataDir: dir,
+      executor: async () => ({ ok: true, code: 0, output: 'done', model: 'm1' }),
+    })
+    assert.equal(res.ok, true)
+    const ledger = readLedgerSummary(dir)
+    assert.equal(ledger.recent.length, 1)
+    assert.ok(ledger.recent[0].task.startsWith('Inspect auth with key [REDACTED:'))
+    assert.ok(!ledger.recent[0].task.includes('sk-proj-1234567890'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

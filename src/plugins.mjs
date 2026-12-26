@@ -4,7 +4,7 @@ import { inspectPluginRuntime, syncPluginToRuntime, uninstallPluginFromRuntime }
 
 export const PLUGIN_KINDS = ['mcp', 'plugin', 'skill', 'backend']
 export const BACKEND_TRANSPORTS = ['openai-compatible', 'anthropic-api', 'cli', 'local']
-export const RESERVED_PLUGIN_IDS = new Set(['codex', 'claude', 'openai', 'anthropic', 'local'])
+export const RESERVED_PLUGIN_IDS = new Set(['codex', 'claude', 'opencode', 'openai', 'anthropic', 'local'])
 
 export const DEFAULT_PLUGINS = {
   context7: {

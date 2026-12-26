@@ -27,9 +27,18 @@ export const DEFAULT_CONFIG = {
   cache: { enabled: true, ttlMs: 300000, maxEntries: 100 },
   sandbox: 'auto', // 'auto' | 'off' | 'required'
   mcpProxy: { enabled: false, idleTtlMs: 300000, servers: {} },
-  // Cloud-first across all tiers, Local LLM as final fallback
-  routingOrder: ['codex', 'claude', 'openai', 'anthropic', 'local'],
+  features: {
+    liveQuota: true, // Non-blocking stale-while-revalidate quota
+    localProbe: false, // Off on panel load; probes on demand or when enabled
+    ideDiscovery: false, // Lazy-load IDE extensions when user expands Plugins/Extensions
+    autoRefresh: false, // Off by default; manual refresh avoids 30s background spawns
+    gitSafety: true, // Shadow checkpoints when writeMode is ON
+    repoPolicy: true, // Enforce .anvil-policy.json rules
+  },
+  // Cloud-first subscriptions, then OpenCode (Free/Local), API keys, and direct Local LLM
+  routingOrder: ['codex', 'claude', 'opencode', 'openai', 'anthropic', 'local'],
   timeoutMs: 120000,
+  manualBackends: {},
   plugins: null,
   backends: {
     codex: {
@@ -44,6 +53,13 @@ export const DEFAULT_CONFIG = {
       vendor: 'anthropic',
       kind: 'cli',
       command: 'claude',
+      models: { easy: '', medium: '', hard: '' },
+    },
+    opencode: {
+      enabled: false,
+      vendor: 'opencode',
+      kind: 'cli',
+      command: 'opencode',
       models: { easy: '', medium: '', hard: '' },
     },
     openai: {

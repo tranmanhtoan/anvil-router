@@ -1,5 +1,6 @@
 // Live quota & status fetcher (zero dependencies).
-// - Codex: queries `codex app-server --stdio` (`account/rateLimits/read`), with ~/.codex/sessions fallback
+// - Codex: queries `codex app-server --stdio` (`account/rateLimits/read`), with ~/.codex/sessions fallback + CLI probe
+// - Claude / OpenCode: probes CLI availability on PATH / EXTRA_PATHS
 // - Antigravity: queries `agy usage --json` if available
 // - Local LLM: probes LM Studio / Ollama / vLLM / oMLX
 import { spawn } from 'node:child_process'
@@ -8,10 +9,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { augmentedEnv, checkCommandExists, probeLocalServer, spawnWithStdin } from './backends.mjs'
 import { atomicWriteFileSync, getDataDir } from './config.mjs'
+import { resolveSecret } from './sandbox.mjs'
 
-const CACHE_TTL_MS = 25_000
+const CACHE_TTL_MS = 120_000
 let cachedSnapshot = null
 let cachedAt = 0
+let inFlightFetch = null
 
 function formatResetIn(resetsAtMs, now = Date.now()) {
   if (!resetsAtMs || resetsAtMs <= now) return ''
@@ -232,8 +235,11 @@ async function queryAntigravityQuota() {
   ]
   for (const bin of agyCandidates) {
     if (bin.includes('/') && !existsSync(bin)) continue
-    const res = await spawnWithStdin(bin, ['usage', '--json'], { timeoutMs: 8000 })
-    if (!res.ok || !res.stdout.trim()) continue
+    const res = await spawnWithStdin(bin, ['usage', '--json'], { timeoutMs: 4000 })
+    if (!res.ok || !res.stdout.trim()) {
+      if (res.code !== 127) break
+      continue
+    }
     try {
       const data = JSON.parse(res.stdout)
       const parsed = parseAntigravityUsageJson(data)
@@ -241,6 +247,7 @@ async function queryAntigravityQuota() {
     } catch {
       // ignore parse errors
     }
+    break
   }
   return { available: false, gemini: null, thirdParty: null, pools: [] }
 }
@@ -258,41 +265,83 @@ export function readCachedQuotaSnapshot(dataDir = getDataDir()) {
   return null
 }
 
-export async function fetchQuotaSnapshot(localCfg = {}, { force = false, dataDir = getDataDir() } = {}) {
+export function getInstantQuotaSnapshot(dataDir = getDataDir()) {
+  const now = Date.now()
+  if (cachedSnapshot) {
+    return { snapshot: cachedSnapshot, stale: now - cachedAt >= CACHE_TTL_MS }
+  }
+  const disk = readCachedQuotaSnapshot(dataDir)
+  if (disk) {
+    cachedSnapshot = disk
+    cachedAt = Number(disk.fetchedAt) || 0
+    return { snapshot: disk, stale: now - cachedAt >= CACHE_TTL_MS }
+  }
+  return {
+    snapshot: {
+      fetchedAt: 0,
+      codex: { available: false, source: 'none', plan: '', primary: null, secondary: null },
+      codexCli: { available: false, path: '' },
+      claude: { available: false, path: '' },
+      opencode: { available: false, path: '' },
+      antigravity: { available: false, gemini: null, thirdParty: null, pools: [] },
+      local: { available: false, baseUrl: '', model: '', models: [] },
+    },
+    stale: true,
+  }
+}
+
+export async function fetchQuotaSnapshot(localCfg = {}, { force = false, dataDir = getDataDir(), probeLocal = true } = {}) {
   const now = Date.now()
   if (!force && cachedSnapshot && now - cachedAt < CACHE_TTL_MS) {
     return cachedSnapshot
   }
-
-  const [codexLive, agy, local, claudeCli] = await Promise.all([
-    queryCodexAppServer(4000),
-    queryAntigravityQuota(),
-    probeLocalServer(localCfg),
-    checkCommandExists('claude'),
-  ])
-
-  const codex = codexLive || readCodexSessionFallback() || {
-    available: false,
-    source: 'none',
-    plan: '',
-    primary: null,
-    secondary: null,
+  if (!force && inFlightFetch) {
+    return inFlightFetch
   }
 
-  cachedSnapshot = {
-    fetchedAt: now,
-    codex,
-    claude: { available: claudeCli.available, path: claudeCli.path },
-    antigravity: agy,
-    local,
-  }
-  cachedAt = now
+  const run = (async () => {
+    const prevLocal = cachedSnapshot?.local || { available: false, baseUrl: localCfg?.baseUrl || '', model: localCfg?.model || '', models: [] }
+    const [codexLive, agy, local, codexCli, claudeCli, opencodeCli] = await Promise.all([
+      queryCodexAppServer(3500),
+      queryAntigravityQuota(),
+      probeLocal ? probeLocalServer(localCfg) : Promise.resolve(prevLocal),
+      checkCommandExists('codex'),
+      checkCommandExists('claude'),
+      checkCommandExists('opencode'),
+    ])
+
+    const codex = codexLive || readCodexSessionFallback() || {
+      available: false,
+      source: 'none',
+      plan: '',
+      primary: null,
+      secondary: null,
+    }
+
+    cachedSnapshot = {
+      fetchedAt: Date.now(),
+      codex,
+      codexCli: { available: codexCli.available, path: codexCli.path },
+      claude: { available: claudeCli.available, path: claudeCli.path },
+      opencode: { available: opencodeCli.available, path: opencodeCli.path },
+      antigravity: agy,
+      local,
+    }
+    cachedAt = cachedSnapshot.fetchedAt
+    try {
+      atomicWriteFileSync(join(dataDir, 'cache', 'quota.json'), JSON.stringify(cachedSnapshot) + '\n')
+    } catch {
+      // non-fatal
+    }
+    return cachedSnapshot
+  })()
+
+  inFlightFetch = run
   try {
-    atomicWriteFileSync(join(dataDir, 'cache', 'quota.json'), JSON.stringify(cachedSnapshot) + '\n')
-  } catch {
-    // non-fatal
+    return await run
+  } finally {
+    if (inFlightFetch === run) inFlightFetch = null
   }
-  return cachedSnapshot
 }
 
 export function formatStatusLine({ config, quota, health }) {
@@ -318,6 +367,8 @@ export function formatStatusLine({ config, quota, health }) {
 
   if (quota?.local?.available) {
     parts.push(`Local ${quota.local.model}`)
+  } else if (quota?.opencode?.available) {
+    parts.push('OpenCode ready')
   } else {
     parts.push('Local off')
   }
@@ -325,4 +376,114 @@ export function formatStatusLine({ config, quota, health }) {
   parts.push(`DLP:${config.dlpMode}`)
   parts.push(config.writeMode ? 'WR' : 'RO')
   return parts.join(' │ ')
+}
+
+const DEFAULT_ORDER_WEIGHT = {
+  codex: 0,
+  claude: 1,
+  opencode: 2,
+  openai: 3,
+  anthropic: 4,
+  local: 5,
+}
+
+export function computeBackendAvailability({ config = {}, quota = null, backends = null, resolveSecretFn = resolveSecret } = {}) {
+  const effective = backends || config.backends || {}
+  const probed = Boolean(quota && Number(quota.fetchedAt) > 0)
+  const out = {}
+
+  for (const [id, b] of Object.entries(effective)) {
+    if (id === 'codex') {
+      const avail = Boolean(quota?.codex?.available || quota?.codexCli?.available)
+      out[id] = { available: probed ? avail : Boolean(b.enabled), probed, role: 'sub', path: quota?.codexCli?.path || '' }
+    } else if (id === 'claude') {
+      const avail = Boolean(quota?.claude?.available)
+      out[id] = { available: probed ? avail : Boolean(b.enabled), probed, role: 'sub', path: quota?.claude?.path || '' }
+    } else if (id === 'opencode') {
+      const avail = Boolean(quota?.opencode?.available)
+      out[id] = { available: probed ? avail : Boolean(b.enabled), probed, role: 'free-local', path: quota?.opencode?.path || '' }
+    } else if (id === 'openai') {
+      const envName = b.apiKeyEnv || 'OPENAI_API_KEY'
+      const avail = Boolean(resolveSecretFn(envName))
+      out[id] = { available: avail, probed: true, role: 'api', envName }
+    } else if (id === 'anthropic') {
+      const envName = b.apiKeyEnv || 'ANTHROPIC_API_KEY'
+      const avail = Boolean(resolveSecretFn(envName))
+      out[id] = { available: avail, probed: true, role: 'api', envName }
+    } else if (id === 'local') {
+      const avail = Boolean(quota?.local?.available)
+      out[id] = { available: probed ? avail : Boolean(b.enabled), probed, role: 'local', model: quota?.local?.model || '' }
+    } else {
+      const hasKey = !b.apiKeyEnv || Boolean(resolveSecretFn(b.apiKeyEnv))
+      const avail = b.kind === 'local' ? Boolean(quota?.local?.available) : hasKey
+      out[id] = { available: avail, probed: true, role: b.kind === 'local' ? 'local' : 'custom' }
+    }
+  }
+
+  return out
+}
+
+export function reconcileDetectedBackends(config = {}, availability = {}, effectiveBackends = null) {
+  const backends = effectiveBackends || config.backends || {}
+  const manual = config.manualBackends && typeof config.manualBackends === 'object' ? config.manualBackends : {}
+  const currentOrder = Array.isArray(config.routingOrder) ? [...config.routingOrder] : Object.keys(backends)
+
+  // Ensure every known backend exists in routingOrder (e.g. newly added `opencode` for upgraded configs)
+  for (const id of Object.keys(backends)) {
+    if (!currentOrder.includes(id)) {
+      const weight = DEFAULT_ORDER_WEIGHT[id] ?? 99
+      let insertAt = currentOrder.length
+      for (let i = 0; i < currentOrder.length; i++) {
+        if ((DEFAULT_ORDER_WEIGHT[currentOrder[i]] ?? 99) > weight) {
+          insertAt = i
+          break
+        }
+      }
+      currentOrder.splice(insertAt, 0, id)
+    }
+  }
+
+  let changed = false
+  const nextBuiltInBackends = {}
+  const effectiveEnabled = {}
+
+  for (const id of Object.keys(backends)) {
+    const isBuiltIn = Boolean(config.backends?.[id])
+    const info = availability[id]
+    let enabled = Boolean(backends[id]?.enabled)
+
+    if (isBuiltIn && info?.probed && typeof manual[id] !== 'boolean') {
+      if (enabled !== info.available) {
+        enabled = info.available
+        changed = true
+      }
+    }
+    effectiveEnabled[id] = enabled
+    if (isBuiltIn) {
+      nextBuiltInBackends[id] = { enabled }
+    }
+  }
+
+  const groupOf = (id) => {
+    const avail = availability[id]?.available !== false
+    const on = effectiveEnabled[id]
+    if (avail && on) return 0
+    if (avail && !on) return 1
+    return 2
+  }
+
+  const baseIdx = new Map(currentOrder.map((id, i) => [id, i]))
+  const nextOrder = [...currentOrder].sort((a, b) => {
+    const ga = groupOf(a)
+    const gb = groupOf(b)
+    if (ga !== gb) return ga - gb
+    return (baseIdx.get(a) ?? 999) - (baseIdx.get(b) ?? 999)
+  })
+
+  const origOrder = Array.isArray(config.routingOrder) ? config.routingOrder : []
+  if (origOrder.length !== nextOrder.length || origOrder.some((id, i) => id !== nextOrder[i])) {
+    changed = true
+  }
+
+  return { changed, nextBuiltInBackends, nextRoutingOrder: nextOrder }
 }

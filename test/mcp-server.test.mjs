@@ -103,6 +103,21 @@ test('MCP stdio server exposes MCP App tools, resources, and actions when --mcp-
       arguments: { action: 'set_dlp_mode', value: 'local-only' },
     })
     assert.equal(toggled.result.structuredContent.config.dlpMode, 'local-only')
+    assert.equal(toggled.result.structuredContent.extensionsLoaded, false)
+    assert.equal(toggled.result.structuredContent.pluginsLoaded, false)
+
+    const feat = await rpc(5, 'tools/call', {
+      name: 'anvil_router_app_action',
+      arguments: { action: 'toggle_feature', feature: 'localProbe' },
+    })
+    assert.equal(feat.result.structuredContent.config.features.localProbe, true)
+
+    const loaded = await rpc(6, 'tools/call', {
+      name: 'anvil_router_app_action',
+      arguments: { action: 'load_extensions' },
+    })
+    assert.equal(loaded.result.structuredContent.extensionsLoaded, true)
+    assert.equal(loaded.result.structuredContent.pluginsLoaded, true)
   } finally {
     child.stdin.end()
     child.kill()

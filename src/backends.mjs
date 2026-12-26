@@ -6,6 +6,7 @@ import { resolveSecret, wrapCommandWithSandbox } from './sandbox.mjs'
 
 const EXTRA_PATHS = [
   join(homedir(), '.local', 'bin'),
+  join(homedir(), '.opencode', 'bin'),
   join(homedir(), '.npm-global', 'bin'),
   join(homedir(), '.bun', 'bin'),
   join(homedir(), '.lmstudio', 'bin'),
@@ -137,7 +138,7 @@ export function spawnWithStdin(cmd, args, { cwd, stdinText, timeoutMs = 120000, 
   })
 }
 
-export async function probeLocalServer(localCfg = {}) {
+export async function probeLocalServer(localCfg = {}, { timeoutMs = 450 } = {}) {
   const urls = localCfg.baseUrl ? [localCfg.baseUrl] : (localCfg.probeUrls || [
     'http://127.0.0.1:1234/v1',
     'http://127.0.0.1:11434/v1',
@@ -145,25 +146,30 @@ export async function probeLocalServer(localCfg = {}) {
     'http://127.0.0.1:8080/v1',
   ])
 
-  for (const rawUrl of urls) {
+  const probeOne = async (rawUrl) => {
     const baseUrl = rawUrl.replace(/\/+$/, '')
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 1500)
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
       const res = await fetch(`${baseUrl}/models`, { signal: controller.signal })
-      if (!res.ok) continue
+      if (!res.ok) return null
       const json = await res.json()
       const models = Array.isArray(json?.data) ? json.data.map((m) => m.id).filter(Boolean) : []
       const model = localCfg.model || models[0] || ''
       if (model) {
         return { available: true, baseUrl, model, models }
       }
+      return null
     } catch {
-      // probe next candidate
+      return null
     } finally {
       clearTimeout(timer)
     }
   }
+
+  const results = await Promise.all(urls.map((u) => probeOne(u)))
+  const hit = results.find((r) => r && r.available)
+  if (hit) return hit
   return { available: false, baseUrl: localCfg.baseUrl || '', model: localCfg.model || '', models: [] }
 }
 
@@ -309,6 +315,39 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
       output: res.stdout.trim(),
       error: res.ok ? '' : (res.stderr.trim() || res.stdout.trim() || `claude exited with code ${res.code}`),
       model: tierModel || 'claude-default',
+      usage: null,
+    }
+  }
+
+  if (backendId === 'opencode') {
+    const args = ['run']
+    if (tierModel) args.push('-m', tierModel)
+    if (writeMode) args.push('--auto')
+    const opencodeWriteDirs = [
+      join(homedir(), '.local', 'share', 'opencode'),
+      join(homedir(), '.local', 'state', 'opencode'),
+      join(homedir(), '.config', 'opencode'),
+      join(homedir(), '.cache', 'opencode'),
+    ].filter((d) => existsSync(d))
+    const wrapped = wrapCommandWithSandbox(backendCfg.command || 'opencode', args, {
+      cwd,
+      writeMode,
+      allowNetwork: true,
+      sandboxMode,
+      extraWriteDirs: opencodeWriteDirs,
+    })
+    const res = await spawnWithStdin(wrapped.cmd, wrapped.args, {
+      cwd,
+      stdinText: fullPrompt,
+      timeoutMs,
+    })
+    return {
+      ok: res.ok,
+      code: res.code,
+      signal: res.signal,
+      output: res.stdout.trim(),
+      error: res.ok ? '' : (res.stderr.trim() || res.stdout.trim() || `opencode exited with code ${res.code}`),
+      model: tierModel || 'opencode-default',
       usage: null,
     }
   }

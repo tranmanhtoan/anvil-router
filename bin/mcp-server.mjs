@@ -13,7 +13,7 @@ import { discoverInstalledExtensions, toggleInstalledExtension } from '../src/id
 import { getInstallStatus, installTargets, SUPPORTED_TARGETS, uninstallTarget } from '../src/installers.mjs'
 import { describeTool, LazyMcpPool, searchTools } from '../src/mcp-proxy.mjs'
 import { addPlugin, getBackendPluginsMap, listPlugins, removePlugin, setPluginEnabled, togglePlugin, updatePlugin } from '../src/plugins.mjs'
-import { fetchQuotaSnapshot, formatStatusLine } from '../src/quota.mjs'
+import { computeBackendAvailability, fetchQuotaSnapshot, formatStatusLine, getInstantQuotaSnapshot, reconcileDetectedBackends } from '../src/quota.mjs'
 import { crossReview, readLedgerSummary, runWithFailover, sidekickFanout } from '../src/router.mjs'
 import { completeTask, createTask, failTask, getTask, listTasks } from '../src/tasks.mjs'
 
@@ -51,16 +51,32 @@ function detectMcpAppFromInit(params) {
   return false
 }
 
-async function getLiveQuotaIfNeeded(cfg) {
-  if (!cfg?.reserveGuard) return null
-  try {
-    return await Promise.race([
-      fetchQuotaSnapshot(cfg.backends?.local || {}),
-      new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
-    ])
-  } catch {
-    return null
+const ALLOWED_FEATURES = new Set(['liveQuota', 'localProbe', 'ideDiscovery', 'autoRefresh', 'gitSafety', 'repoPolicy'])
+let _extCache = null
+let _extCacheAt = 0
+const EXT_CACHE_TTL_MS = 60_000
+
+function getCachedInstalledExtensions(force = false) {
+  const now = Date.now()
+  if (!force && _extCache && now - _extCacheAt < EXT_CACHE_TTL_MS) {
+    return _extCache
   }
+  _extCache = discoverInstalledExtensions()
+  _extCacheAt = now
+  return _extCache
+}
+
+async function getLiveQuotaIfNeeded(cfg, dataDir = getDataDir()) {
+  if (!cfg?.reserveGuard) return null
+  const { snapshot, stale } = getInstantQuotaSnapshot(dataDir)
+  if (stale && cfg.features?.liveQuota !== false) {
+    void fetchQuotaSnapshot(cfg.backends?.local || {}, {
+      force: false,
+      dataDir,
+      probeLocal: Boolean(cfg.features?.localProbe),
+    }).catch(() => {})
+  }
+  return snapshot?.fetchedAt ? snapshot : null
 }
 
 function readRecentSessions(dataDir) {
@@ -76,26 +92,81 @@ function readRecentSessions(dataDir) {
   return []
 }
 
-async function buildSnapshot(notice = '', { forceQuota = false } = {}) {
+async function buildSnapshot(
+  notice = '',
+  { forceQuota = false, includeExtensions = false, includePlugins = false, forceExtensions = false, instant = true } = {},
+) {
   const dataDir = getDataDir()
-  const config = loadConfig(dataDir)
-  const plugins = listPlugins(dataDir)
-  const effectiveBackends = { ...getBackendPluginsMap(config), ...(config.backends || {}) }
+  let config = loadConfig(dataDir)
+  const features = config.features || {}
+  let effectiveBackends = { ...getBackendPluginsMap(config), ...(config.backends || {}) }
   const healthStore = new HealthStore(dataDir)
+
+  let quota
+  let quotaStale = false
+  if (forceQuota) {
+    quota = await fetchQuotaSnapshot(config.backends?.local || {}, {
+      force: true,
+      dataDir,
+      probeLocal: Boolean(features.localProbe || forceQuota),
+    })
+  } else if (!instant && features.liveQuota !== false) {
+    quota = await fetchQuotaSnapshot(config.backends?.local || {}, {
+      force: false,
+      dataDir,
+      probeLocal: Boolean(features.localProbe),
+    })
+  } else {
+    const res = getInstantQuotaSnapshot(dataDir)
+    quota = res.snapshot
+    quotaStale = res.stale
+    if (res.stale && features.liveQuota !== false) {
+      void fetchQuotaSnapshot(config.backends?.local || {}, {
+        force: false,
+        dataDir,
+        probeLocal: Boolean(features.localProbe),
+      }).catch(() => {})
+    }
+  }
+
+  const availability = computeBackendAvailability({ config, quota, backends: effectiveBackends })
+  if (quota && Number(quota.fetchedAt) > 0) {
+    const synced = reconcileDetectedBackends(config, availability, effectiveBackends)
+    if (synced.changed) {
+      config = saveConfig(
+        {
+          routingOrder: synced.nextRoutingOrder,
+          backends: synced.nextBuiltInBackends,
+        },
+        dataDir,
+      )
+      effectiveBackends = { ...getBackendPluginsMap(config), ...(config.backends || {}) }
+    }
+  }
+
   const backendIds = Object.keys(effectiveBackends)
   const health = healthStore.snapshot(backendIds)
-  const quota = await fetchQuotaSnapshot(config.backends?.local || {}, { force: forceQuota })
+
+  const shouldLoadExt = includeExtensions || Boolean(features.ideDiscovery)
+  const plugins = includePlugins || shouldLoadExt ? listPlugins(dataDir) : null
+  const ideStatus = shouldLoadExt ? getInstallStatus() : null
+  const installedExtensions = shouldLoadExt ? getCachedInstalledExtensions(forceExtensions) : null
+
   return {
     notice,
     statusLine: formatStatusLine({ config, quota, health }),
     config,
     backends: effectiveBackends,
+    availability,
     plugins,
+    pluginsLoaded: plugins !== null,
     health,
     quota,
+    quotaStale,
     sessions: readRecentSessions(dataDir),
-    ideStatus: getInstallStatus(),
-    installedExtensions: discoverInstalledExtensions(),
+    ideStatus,
+    installedExtensions,
+    extensionsLoaded: shouldLoadExt,
     ledger: readLedgerSummary(dataDir),
   }
 }
@@ -122,7 +193,7 @@ async function handleAppAction(args = {}) {
     const id = String(args.backend)
     if (cfg.backends?.[id]) {
       const nextEnabled = !cfg.backends[id].enabled
-      saveConfig({ backends: { [id]: { enabled: nextEnabled } } }, dataDir)
+      saveConfig({ backends: { [id]: { enabled: nextEnabled } }, manualBackends: { [id]: nextEnabled } }, dataDir)
       return buildSnapshot(`${id} ${nextEnabled ? 'enabled' : 'disabled'}.`)
     }
     const pluginBackends = getBackendPluginsMap(cfg)
@@ -138,7 +209,7 @@ async function handleAppAction(args = {}) {
       const currentOrder = Array.isArray(cfg.routingOrder) ? cfg.routingOrder : Object.keys(effective)
       const nextOrder = [id, ...currentOrder.filter((x) => x !== id)]
       if (cfg.backends?.[id]) {
-        saveConfig({ routingOrder: nextOrder, backends: { [id]: { enabled: true } } }, dataDir)
+        saveConfig({ routingOrder: nextOrder, backends: { [id]: { enabled: true } }, manualBackends: { [id]: true } }, dataDir)
       } else {
         setPluginEnabled(id, true, dataDir)
         saveConfig({ routingOrder: nextOrder }, dataDir)
@@ -166,34 +237,34 @@ async function handleAppAction(args = {}) {
   if (action === 'install_ide' && args.value && SUPPORTED_TARGETS.includes(args.value)) {
     try {
       installTargets([args.value], { projectRoot: PROJECT_ROOT, dryRun: false })
-      return buildSnapshot(`Installed anvil-router into ${args.value}.`)
+      return buildSnapshot(`Installed anvil-router into ${args.value}.`, { includeExtensions: true })
     } catch (err) {
-      return buildSnapshot(`Install failed: ${err instanceof Error ? err.message : String(err)}`)
+      return buildSnapshot(`Install failed: ${err instanceof Error ? err.message : String(err)}`, { includeExtensions: true })
     }
   }
   if (action === 'uninstall_ide' && args.value && SUPPORTED_TARGETS.includes(args.value)) {
     try {
       uninstallTarget(args.value)
-      return buildSnapshot(`Removed anvil-router from ${args.value}.`)
+      return buildSnapshot(`Removed anvil-router from ${args.value}.`, { includeExtensions: true })
     } catch (err) {
-      return buildSnapshot(`Uninstall failed: ${err instanceof Error ? err.message : String(err)}`)
+      return buildSnapshot(`Uninstall failed: ${err instanceof Error ? err.message : String(err)}`, { includeExtensions: true })
     }
   }
   if (action === 'add_plugin') {
     try {
       const created = addPlugin(args.plugin || args, dataDir)
-      return buildSnapshot(cfg.language === 'vi' ? `Đã thêm plugin "${created.name}".` : `Added plugin "${created.name}".`)
+      return buildSnapshot(cfg.language === 'vi' ? `Đã thêm plugin "${created.name}".` : `Added plugin "${created.name}".`, { includePlugins: true })
     } catch (err) {
-      return buildSnapshot(err instanceof Error ? err.message : String(err))
+      return buildSnapshot(err instanceof Error ? err.message : String(err), { includePlugins: true })
     }
   }
   if (action === 'update_plugin') {
     try {
       const targetId = args.id || args.plugin?.id
       const updated = updatePlugin(targetId, args.plugin || args, dataDir)
-      return buildSnapshot(cfg.language === 'vi' ? `Đã cập nhật plugin "${updated.name}".` : `Updated plugin "${updated.name}".`)
+      return buildSnapshot(cfg.language === 'vi' ? `Đã cập nhật plugin "${updated.name}".` : `Updated plugin "${updated.name}".`, { includePlugins: true })
     } catch (err) {
-      return buildSnapshot(err instanceof Error ? err.message : String(err))
+      return buildSnapshot(err instanceof Error ? err.message : String(err), { includePlugins: true })
     }
   }
   if (action === 'remove_plugin') {
@@ -203,9 +274,9 @@ async function handleAppAction(args = {}) {
       const msg = removed.uninstalledOnly
         ? (cfg.language === 'vi' ? `Đã gỡ cài đặt "${removed.name}".` : `Uninstalled "${removed.name}".`)
         : (cfg.language === 'vi' ? `Đã xoá plugin "${removed.name}".` : `Removed plugin "${removed.name}".`)
-      return buildSnapshot(msg)
+      return buildSnapshot(msg, { includePlugins: true })
     } catch (err) {
-      return buildSnapshot(err instanceof Error ? err.message : String(err))
+      return buildSnapshot(err instanceof Error ? err.message : String(err), { includePlugins: true })
     }
   }
   if (action === 'toggle_plugin') {
@@ -214,29 +285,53 @@ async function handleAppAction(args = {}) {
       const stateText = cfg.language === 'vi'
         ? (updated.enabled ? 'đã bật' : 'đã tắt')
         : (updated.enabled ? 'enabled' : 'disabled')
-      return buildSnapshot(`${updated.name}: ${stateText}.`)
+      return buildSnapshot(`${updated.name}: ${stateText}.`, { includePlugins: true })
     } catch (err) {
-      return buildSnapshot(err instanceof Error ? err.message : String(err))
+      return buildSnapshot(err instanceof Error ? err.message : String(err), { includePlugins: true })
     }
   }
   if (action === 'enable_plugin' || action === 'disable_plugin') {
     try {
       const updated = setPluginEnabled(args.id || args.value, action === 'enable_plugin', dataDir)
-      return buildSnapshot(`${updated.name} ${updated.enabled ? 'enabled' : 'disabled'}.`)
+      return buildSnapshot(`${updated.name} ${updated.enabled ? 'enabled' : 'disabled'}.`, { includePlugins: true })
     } catch (err) {
-      return buildSnapshot(err instanceof Error ? err.message : String(err))
+      return buildSnapshot(err instanceof Error ? err.message : String(err), { includePlugins: true })
     }
   }
   if (action === 'toggle_installed_ext') {
     try {
       const updated = toggleInstalledExtension(args.id || args.value)
+      _extCache = null
       const stateText = cfg.language === 'vi'
         ? (updated.enabled ? 'đã bật' : 'đã tắt')
         : (updated.enabled ? 'enabled' : 'disabled')
-      return buildSnapshot(`[${updated.ide}] ${updated.name}: ${stateText}.`)
+      return buildSnapshot(`[${updated.ide}] ${updated.name}: ${stateText}.`, { includeExtensions: true, forceExtensions: true })
     } catch (err) {
-      return buildSnapshot(err instanceof Error ? err.message : String(err))
+      return buildSnapshot(err instanceof Error ? err.message : String(err), { includeExtensions: true })
     }
+  }
+  if (action === 'load_extensions') {
+    return buildSnapshot('', { includePlugins: true, includeExtensions: true, forceExtensions: Boolean(args.force) })
+  }
+  if (action === 'toggle_feature') {
+    const key = String(args.feature || args.value || '')
+    if (ALLOWED_FEATURES.has(key)) {
+      const currentVal = Boolean(cfg.features?.[key])
+      const next = saveConfig({ features: { [key]: !currentVal } }, dataDir)
+      return buildSnapshot(`${key}: ${next.features[key] ? 'ON' : 'OFF'}.`, {
+        includeExtensions: key === 'ideDiscovery' && next.features[key],
+      })
+    }
+  }
+  if (action === 'toggle_auto_routing') {
+    const nextEnabled = !cfg.autoRouting?.enabled
+    saveConfig({ autoRouting: { enabled: nextEnabled } }, dataDir)
+    return buildSnapshot(`Auto-routing ${nextEnabled ? 'ON' : 'OFF'}.`)
+  }
+  if (action === 'toggle_cache') {
+    const nextEnabled = !cfg.cache?.enabled
+    saveConfig({ cache: { enabled: nextEnabled } }, dataDir)
+    return buildSnapshot(`Response cache ${nextEnabled ? 'ON' : 'OFF'}.`)
   }
   if (action === 'toggle_mcp_proxy') {
     const nextEnabled = !cfg.mcpProxy?.enabled
@@ -252,7 +347,11 @@ async function handleAppAction(args = {}) {
     new HealthStore(dataDir).reset(args.backend || null)
     return buildSnapshot('Backend health & cooldowns reset.')
   }
-  return buildSnapshot('', { forceQuota: Boolean(args.forceQuota) })
+  return buildSnapshot('', {
+    forceQuota: Boolean(args.forceQuota),
+    includeExtensions: Boolean(args.includeExtensions),
+    includePlugins: Boolean(args.includePlugins),
+  })
 }
 
 const TOOLS = [
@@ -488,7 +587,12 @@ const TOOLS = [
         action: { type: 'string' },
         value: { type: 'string' },
         backend: { type: 'string' },
+        feature: { type: 'string' },
         id: { type: 'string' },
+        force: { type: 'boolean' },
+        forceQuota: { type: 'boolean' },
+        includeExtensions: { type: 'boolean' },
+        includePlugins: { type: 'boolean' },
         plugin: { type: 'object' },
       },
       required: ['action'],
