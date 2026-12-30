@@ -12,6 +12,8 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "test:orca": "orca plugin test .",
+    "validate:orca": "orca plugin validate .",
     "mcp": "node ./bin/mcp-server.mjs",
     "doctor": "node ./bin/cli.mjs doctor"
   },

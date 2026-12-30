@@ -1,0 +1,195 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "anvil-router",
+  "name": "Anvil Router",
+  "version": "1.0.0",
+  "description": "Zero-dependency MCP Agent Router for Orca: Cross-Model Code Review (single & consensus), Deterministic Secret Redaction (DLP) with Local-Only LLM fallback, prompt-injection & repo-policy guardrails, and worktree shadow checkpoints.",
+  "author": {
+    "name": "tranmanhtoan",
+    "url": "https://github.com/tranmanhtoan"
+  },
+  "repository": "https://github.com/tranmanhtoan/anvil-router",
+  "homepage": "https://github.com/tranmanhtoan/anvil-router",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Anvil Router cover showing Cross-Model Code Review, Deterministic DLP Firewall, and Local LLM Fallback pipeline for Orca"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshot-overview.png",
+      "alt": "Anvil Router Overview panel inside Orca with KPI cards, DLP mode selector, router controls, and auto-registered MCP status",
+      "caption": "Overview — live backend health, DLP firewall controls, and auto-registered MCP server"
+    },
+    {
+      "path": "assets/screenshot-review.png",
+      "alt": "Anvil Router Cross-Model Code Review panel showing consensus review findings and shadow git checkpoints with one-click Rewind",
+      "caption": "Cross-Model Code Review (single & consensus) and one-click git shadow checkpoint rewind"
+    },
+    {
+      "path": "assets/screenshot-security.png",
+      "alt": "Anvil Router Security tab displaying live prompt-injection and secret-redaction alerts alongside the routing ledger",
+      "caption": "Always-on DLP, prompt-injection alerts, and routing ledger"
+    }
+  ],
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "pluginApi": 1,
+  "main": "orca/worker.mjs",
+  "contributes": {
+    "mcpServers": [
+      {
+        "name": "anvil-router",
+        "command": "node",
+        "args": ["bin/mcp-server.mjs"]
+      }
+    ],
+    "panels": [
+      {
+        "id": "anvil-router",
+        "title": "Anvil Router",
+        "icon": "layers",
+        "entry": "orca/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "anvil.status",
+        "title": "Anvil Router: Show router status"
+      },
+      {
+        "id": "anvil.crossReview",
+        "title": "Anvil Router: Cross-model review current diff"
+      },
+      {
+        "id": "anvil.togglePriority",
+        "title": "Anvil Router: Toggle Priority Mode"
+      },
+      {
+        "id": "anvil.toggleWriteMode",
+        "title": "Anvil Router: Toggle Write Mode (RO / WR)"
+      },
+      {
+        "id": "anvil.cycleDlp",
+        "title": "Anvil Router: Cycle DLP mode (redact / local-only / block)"
+      },
+      {
+        "id": "anvil.rewind",
+        "title": "Anvil Router: Rewind latest shadow checkpoint"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.tool.before",
+        "onError": "pass"
+      },
+      {
+        "event": "agent.tool.after"
+      },
+      {
+        "event": "agent.prompt.before",
+        "onError": "pass"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "anvil-status",
+        "text": "Anvil: ready",
+        "icon": "layers",
+        "tone": "neutral",
+        "tooltip": "Anvil Router — Cross-Model Review, DLP Firewall & Local LLM Fallback",
+        "command": "anvil.status"
+      }
+    ],
+    "settings": [
+      {
+        "key": "enabled",
+        "title": "Enable Anvil Router",
+        "description": "Master switch for Anvil Router DLP guardrails, repo policy hooks, and delegation.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "dlpMode",
+        "title": "DLP Secret Redaction Mode",
+        "description": "How outbound prompts and diffs containing secrets are handled before leaving this machine.",
+        "type": "string",
+        "enum": ["redact", "local-only", "block"],
+        "enumLabels": [
+          "Redact secrets (replace with placeholders)",
+          "Local-Only (force Local LLM, never cloud)",
+          "Block (refuse dispatch)"
+        ],
+        "default": "redact"
+      },
+      {
+        "key": "priorityMode",
+        "title": "Priority Mode",
+        "description": "Proactively delegate token-heavy read, analysis, and drafting tasks via MCP to preserve primary model quota.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "writeMode",
+        "title": "Write Mode",
+        "description": "Allow delegated tasks to modify files (off = strictly read-only). Shadow git checkpoints are created automatically when enabled.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "allowLocalToCloudFailover",
+        "title": "Allow Local-to-Cloud Failover",
+        "description": "Off by default so local-only tasks never leak to cloud providers if the Local LLM fails.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "reserveGuard",
+        "title": "Quota Reserve Guard",
+        "description": "Automatically demote cloud backends whose remaining quota falls below the reserve threshold.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "reservePercent",
+        "title": "Quota Reserve Threshold (%)",
+        "description": "Remaining quota percentage below which a cloud backend is demoted behind healthier peers.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 80,
+        "default": 20
+      },
+      {
+        "key": "repoPolicy",
+        "title": "Enforce Repository Policy",
+        "description": "Enforce .anvil-policy.json denyPaths, localOnlyPaths, and denyCommands on agent tool calls.",
+        "type": "boolean",
+        "default": true
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}

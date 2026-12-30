@@ -2,7 +2,20 @@
 
 **Zero-dependency, IDE-agnostic MCP Agent Router** with **Deterministic Secret Redaction (DLP)**, **Cross-Vendor Auto-Failover**, **Local LLM Fallback**, and **Cross-Model Code Review**.
 
-Works out of the box (Node.js 18+, **0 npm dependencies**) across **Antigravity (Desktop & IDE)**, **Cursor**, **Claude Code**, **Codex CLI**, and **Kiro**.
+Works out of the box (Node.js 18+, **0 npm dependencies**) across **Orca** (native Orca Plugin v2 with sidebar panel, status bar, hooks & auto-registered MCP), **Antigravity (Desktop & IDE)**, **Cursor**, **Claude Code**, **Codex CLI**, and **Kiro**.
+
+## Install in Orca
+
+Install directly from **Settings → Plugins** in [Orca](https://orca.dev) (search **Anvil Router**) or via CLI:
+
+```bash
+orca plugin install https://github.com/tranmanhtoan/anvil-router.git
+```
+
+The Orca plugin bundles:
+- Auto-registered **`anvil-router`** stdio MCP server (`delegate_task`, `cross_review`, `sidekick_fanout`, `anvil_rewind`, `router_status`, `task_status`, `task_result`)
+- Native **Anvil Router** sidebar panel (Overview, Backends, Cross-Review & Shadow Checkpoints, Security & Ledger) + Status Bar item
+- Live Orca hooks (`agent.tool.before`, `agent.tool.after`, `agent.prompt.before`) for deterministic DLP secret redaction, prompt-injection alerts, and `.anvil-policy.json` enforcement
 
 ## Core Pillars
 
