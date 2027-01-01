@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { getDataDir, loadConfig, writeConfig } from './config.mjs'
-import { validateCloneUrl, validateSkillDirs, inspectPluginRuntime, syncPluginToRuntime, uninstallPluginFromRuntime } from './plugin-runtime.mjs'
+import { validateCloneUrl, validateSkillDirs, inspectPluginRuntime, validatePluginRuntimePaths, syncPluginToRuntime, uninstallPluginFromRuntime } from './plugin-runtime.mjs'
 
 export const PLUGIN_KINDS = ['mcp', 'plugin', 'skill', 'backend']
 export const BACKEND_TRANSPORTS = ['openai-compatible', 'anthropic-api', 'cli', 'local']
@@ -272,19 +272,40 @@ export function getPluginsMap(cfg) {
   return structuredClone(DEFAULT_PLUGINS)
 }
 
+function safeInspectPluginRuntime(plugin, home) {
+  try {
+    return inspectPluginRuntime(plugin, { home })
+  } catch (err) {
+    return {
+      installed: false,
+      active: false,
+      path: '',
+      error: err instanceof Error ? err.message : String(err),
+    }
+  }
+}
+
+function pluginRuntimeFields(rt) {
+  const fields = {
+    installed: rt.installed,
+    runtimeActive: rt.active,
+    runtimePath: rt.path,
+  }
+  if (rt.error) fields.runtimeError = rt.error
+  return fields
+}
+
 export function listPlugins(dataDir = getDataDir(), { home = homedir() } = {}) {
   const cfg = loadConfig(dataDir)
   const initialized = Boolean(cfg && cfg.plugins && typeof cfg.plugins === 'object' && !Array.isArray(cfg.plugins))
   const list = Object.values(getPluginsMap(cfg))
   return list.map((p) => {
-    const rt = inspectPluginRuntime(p, { home })
+    const rt = safeInspectPluginRuntime(p, home)
     const effectiveEnabled = !initialized && p.builtInCatalog && p.kind !== 'backend' ? rt.active : Boolean(p.enabled)
     return {
       ...p,
       enabled: effectiveEnabled,
-      installed: rt.installed,
-      runtimeActive: rt.active,
-      runtimePath: rt.path,
+      ...pluginRuntimeFields(rt),
     }
   })
 }
@@ -319,13 +340,14 @@ export function addPlugin(input, dataDir = getDataDir(), { syncRuntime = true, h
   if (map[plugin.id]) {
     throw new Error(`Plugin "${plugin.id}" already exists. Use edit/update instead.`)
   }
+  validatePluginRuntimePaths(plugin, { home })
   map[plugin.id] = plugin
   cfg.plugins = map
   syncRoutingOrder(cfg, plugin)
   writeConfig(cfg, dataDir)
   const runtime = syncRuntime ? syncPluginToRuntime(plugin, { home, allowNetworkClone }) : null
-  const rt = inspectPluginRuntime(plugin, { home })
-  return { ...plugin, installed: rt.installed, runtimeActive: rt.active, runtimePath: rt.path, runtime }
+  const rt = safeInspectPluginRuntime(plugin, home)
+  return { ...plugin, ...pluginRuntimeFields(rt), runtime }
 }
 
 export function updatePlugin(id, patch = {}, dataDir = getDataDir(), { syncRuntime = true, home = homedir(), allowNetworkClone = true } = {}) {
@@ -337,13 +359,14 @@ export function updatePlugin(id, patch = {}, dataDir = getDataDir(), { syncRunti
     throw new Error(`Plugin "${key}" not found.`)
   }
   const updated = normalizePluginInput({ ...patch, id: existing.id }, existing)
+  validatePluginRuntimePaths(updated, { home })
   map[key] = updated
   cfg.plugins = map
   syncRoutingOrder(cfg, updated, { remove: updated.kind !== 'backend' })
   writeConfig(cfg, dataDir)
   const runtime = syncRuntime ? syncPluginToRuntime(updated, { home, allowNetworkClone }) : null
-  const rt = inspectPluginRuntime(updated, { home })
-  return { ...updated, installed: rt.installed, runtimeActive: rt.active, runtimePath: rt.path, runtime }
+  const rt = safeInspectPluginRuntime(updated, home)
+  return { ...updated, ...pluginRuntimeFields(rt), runtime }
 }
 
 export function removePlugin(id, dataDir = getDataDir(), { syncRuntime = true, home = homedir(), uninstallOnly = false } = {}) {
@@ -362,8 +385,8 @@ export function removePlugin(id, dataDir = getDataDir(), { syncRuntime = true, h
     map[key] = updated
     cfg.plugins = map
     writeConfig(cfg, dataDir)
-    const rt = inspectPluginRuntime(updated, { home })
-    return { ...updated, installed: rt.installed, runtimeActive: rt.active, runtimePath: rt.path, uninstalledOnly: true }
+    const rt = safeInspectPluginRuntime(updated, home)
+    return { ...updated, ...pluginRuntimeFields(rt), uninstalledOnly: true }
   }
   delete map[key]
   cfg.plugins = map

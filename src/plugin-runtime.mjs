@@ -89,11 +89,30 @@ function getSkillDirs(plugin, home) {
   }))
 }
 
-// Backends live entirely in config.json and never touch IDE runtime paths.
+// Resolve only the runtime paths owned by this plugin kind, so unrelated IDE
+// symlinks (e.g. mcp_config.json for a skill plugin) cannot block the plugin.
 function runtimePathsForKind(plugin, home) {
-  if (plugin.kind !== 'backend') return getRuntimePaths(plugin, home)
-  segment(plugin.id)
-  return null
+  const id = segment(plugin?.id)
+  if (plugin.kind === 'backend') return null
+  if (plugin.kind === 'mcp') {
+    return { mcpConfigPath: runtimePath(home, '.gemini', 'antigravity', 'mcp_config.json') }
+  }
+  if (plugin.kind === 'skill') {
+    return { skillDirs: getSkillDirs(plugin, home) }
+  }
+  if (plugin.kind === 'plugin') {
+    return {
+      pluginActiveDir: runtimePath(home, '.gemini', 'config', 'plugins', id),
+      pluginDisabledDir: runtimePath(home, '.gemini', 'config', 'plugins', '.disabled', id),
+    }
+  }
+  return {}
+}
+
+// Preflight runtime path validation for a plugin's kind before config is persisted.
+export function validatePluginRuntimePaths(plugin, { home = homedir() } = {}) {
+  if (!plugin || !plugin.id) return
+  runtimePathsForKind(plugin, home)
 }
 
 export function inspectPluginRuntime(plugin, { home = homedir() } = {}) {
@@ -107,7 +126,7 @@ export function inspectPluginRuntime(plugin, { home = homedir() } = {}) {
   }
 
   if (plugin.kind === 'skill') {
-    const entries = getSkillDirs(plugin, home)
+    const entries = paths.skillDirs
     const active = entries.some((e) => existsSync(e.activeDir))
     const cached = entries.some((e) => existsSync(e.disabledDir))
     const primary = entries[0]
@@ -192,7 +211,7 @@ export function syncPluginToRuntime(plugin, { home = homedir(), allowNetworkClon
     }
 
     if (plugin.kind === 'skill') {
-      const entries = getSkillDirs(plugin, home)
+      const entries = paths.skillDirs
       if (plugin.enabled) {
         let anyRestoredOrPresent = false
         for (const entry of entries) {
@@ -287,7 +306,7 @@ export function uninstallPluginFromRuntime(plugin, { home = homedir() } = {}) {
       return { removed: true, path: paths.mcpConfigPath }
     }
     if (plugin.kind === 'skill') {
-      const entries = getSkillDirs(plugin, home)
+      const entries = paths.skillDirs
       for (const entry of entries) {
         if (existsSync(entry.activeDir)) rmSync(entry.activeDir, { recursive: true, force: true })
         if (existsSync(entry.disabledDir)) rmSync(entry.disabledDir, { recursive: true, force: true })

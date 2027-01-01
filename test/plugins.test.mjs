@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { handleRpcRequest } from '../bin/mcp-server.mjs'
 import { syncPluginToRuntime, uninstallPluginFromRuntime } from '../src/plugin-runtime.mjs'
-import { loadConfig } from '../src/config.mjs'
+import { loadConfig, writeConfig } from '../src/config.mjs'
 import { discoverInstalledExtensions, toggleInstalledExtension } from '../src/ide-discovery.mjs'
 import { getInstallStatus, installTargets, uninstallTarget } from '../src/installers.mjs'
 import {
@@ -256,6 +256,128 @@ test('plugin normalization and runtime reject unsafe paths and clone URLs', t =>
   }
   symlinkSync(home, join(base, '.disabled'), 'dir')
   assert.equal(syncPluginToRuntime({ kind: 'skill', id: 'safe', enabled: false }, { home }).synced, false)
+})
+
+test('symlink in mcp_config.json does not reject skill plugins and listPlugins isolates per-plugin errors', () => {
+  const dataDir = makeTmpDir()
+  const fakeHome = makeTmpDir('anvil-home-')
+  try {
+    const opts = { home: fakeHome, allowNetworkClone: false }
+    const added = addPlugin(
+      {
+        id: 'symlink-safe-skill',
+        name: 'Symlink Safe Skill',
+        kind: 'skill',
+        enabled: true,
+        instructions: 'Keep working when mcp_config.json is a symlink.',
+      },
+      dataDir,
+      opts,
+    )
+    assert.equal(added.runtime.synced, true)
+    assert.equal(added.runtimeActive, true)
+
+    const antigravityDir = join(fakeHome, '.gemini', 'antigravity')
+    mkdirSync(antigravityDir, { recursive: true })
+    const mcpTarget = join(fakeHome, 'linked-mcp.json')
+    writeFileSync(mcpTarget, JSON.stringify({ mcpServers: {} }), 'utf8')
+    symlinkSync(mcpTarget, join(antigravityDir, 'mcp_config.json'))
+
+    // Skill paths do not include mcp_config.json, so toggling still works.
+    assert.equal(getPlugin('symlink-safe-skill', dataDir, { home: fakeHome })?.runtimeActive, true)
+    const disabled = setPluginEnabled('symlink-safe-skill', false, dataDir, opts)
+    assert.equal(disabled.runtime.synced, true)
+    assert.equal(disabled.runtimeActive, false)
+    setPluginEnabled('symlink-safe-skill', true, dataDir, opts)
+
+    // One failing mcp plugin must not throw away the whole list.
+    const list = listPlugins(dataDir, { home: fakeHome })
+    const skill = list.find((p) => p.id === 'symlink-safe-skill')
+    assert.equal(skill.runtimeActive, true)
+    assert.equal(skill.runtimeError, undefined)
+    const mcp = list.find((p) => p.id === 'context7')
+    assert.equal(mcp.installed, false)
+    assert.equal(mcp.runtimeActive, false)
+    assert.match(mcp.runtimeError, /Symlink/)
+    const otherSkill = list.find((p) => p.id === 'frontend-design')
+    assert.equal(otherSkill.runtimeError, undefined)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+    rmSync(fakeHome, { recursive: true, force: true })
+  }
+})
+
+test('addPlugin validates runtime paths by kind before writing config', () => {
+  const dataDir = makeTmpDir()
+  const fakeHome = makeTmpDir('anvil-home-')
+  try {
+    const opts = { home: fakeHome, allowNetworkClone: false }
+    const antigravityDir = join(fakeHome, '.gemini', 'antigravity')
+    mkdirSync(antigravityDir, { recursive: true })
+    const mcpTarget = join(fakeHome, 'linked-mcp.json')
+    writeFileSync(mcpTarget, JSON.stringify({ mcpServers: {} }), 'utf8')
+    symlinkSync(mcpTarget, join(antigravityDir, 'mcp_config.json'))
+
+    // Unrelated mcp_config.json symlink must not block a skill plugin.
+    const added = addPlugin(
+      { id: 'mcp-link-ready', name: 'Ready', kind: 'skill', enabled: true },
+      dataDir,
+      opts,
+    )
+    assert.equal(added.runtime.synced, true)
+
+    // A symlink in this plugin kind's own path rejects addPlugin before config write.
+    rmSync(join(antigravityDir, 'skills'), { recursive: true, force: true })
+    const skillsTarget = join(fakeHome, 'linked-skills')
+    mkdirSync(skillsTarget, { recursive: true })
+    symlinkSync(skillsTarget, join(antigravityDir, 'skills'))
+    const configPath = join(dataDir, 'config.json')
+    const before = readFileSync(configPath, 'utf8')
+    assert.throws(
+      () => addPlugin({ id: 'blocked-skill', name: 'Blocked', kind: 'skill', enabled: true }, dataDir, opts),
+      /Symlink in plugin runtime path/,
+    )
+    assert.equal(readFileSync(configPath, 'utf8'), before)
+    assert.equal(getPlugin('blocked-skill', dataDir, { home: fakeHome }), null)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+    rmSync(fakeHome, { recursive: true, force: true })
+  }
+})
+
+test('listPlugins isolates invalid plugin runtime entries without hiding other plugins', () => {
+  const dataDir = makeTmpDir()
+  const fakeHome = makeTmpDir('anvil-home-')
+  try {
+    writeConfig(
+      {
+        plugins: {
+          'broken-skill': {
+            id: 'broken-skill',
+            name: 'Broken Skill',
+            kind: 'skill',
+            enabled: true,
+            skillDirs: ['../escape'],
+          },
+        },
+      },
+      dataDir,
+    )
+    const list = listPlugins(dataDir, { home: fakeHome })
+    const broken = list.find((p) => p.id === 'broken-skill')
+    assert.ok(broken)
+    assert.equal(broken.installed, false)
+    assert.equal(broken.runtimeActive, false)
+    assert.equal(broken.runtimePath, '')
+    assert.match(broken.runtimeError, /directory/i)
+    const context7 = list.find((p) => p.id === 'context7')
+    assert.ok(context7)
+    assert.equal(context7.runtimeError, undefined)
+    assert.ok(getPlugin('context7', dataDir, { home: fakeHome }))
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+    rmSync(fakeHome, { recursive: true, force: true })
+  }
 })
 
 test('uninstallTarget removes installed IDE entries cleanly', () => {
