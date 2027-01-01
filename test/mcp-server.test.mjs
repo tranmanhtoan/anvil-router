@@ -68,7 +68,7 @@ test('MCP stdio server isolates MCP App tools/resources when --mcp-app is not en
       name: 'anvil_router_app_action',
       arguments: { action: 'toggle_write' },
     })
-    assert.equal(blockedAction.error.code, -32601)
+    assert.equal(blockedAction.error.code, -32602)
 
     const blockedOpen = await rpc(6, 'tools/call', {
       name: 'open_anvil_router',
@@ -82,7 +82,7 @@ test('MCP stdio server isolates MCP App tools/resources when --mcp-app is not en
   }
 })
 
-test('MCP stdio server exposes MCP App tools, resources, and actions when --mcp-app is enabled', async () => {
+test('MCP stdio server exposes read-only MCP App status when --mcp-app is enabled', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'anvil-router-mcp-app-'))
   const { child, rpc } = spawnServer(dataDir, ['--mcp-app'])
 
@@ -93,31 +93,21 @@ test('MCP stdio server exposes MCP App tools, resources, and actions when --mcp-
 
     const tools = await rpc(2, 'tools/list')
     const names = tools.result.tools.map((t) => t.name)
-    assert.deepEqual(names, ['delegate_task', 'cross_review', 'sidekick_fanout', 'anvil_rewind', 'task_status', 'task_result', 'router_status', 'open_anvil_router', 'anvil_router_app_action'])
+    assert.deepEqual(names, ['delegate_task', 'cross_review', 'sidekick_fanout', 'anvil_rewind', 'task_status', 'task_result', 'router_status', 'open_anvil_router'])
 
     const panel = await rpc(3, 'resources/read', { uri: 'ui://anvil-router/panel.html' })
     assert.ok(panel.result.contents[0].text.includes('Anvil Router'))
 
-    const toggled = await rpc(4, 'tools/call', {
-      name: 'anvil_router_app_action',
-      arguments: { action: 'set_dlp_mode', value: 'local-only' },
-    })
-    assert.equal(toggled.result.structuredContent.config.dlpMode, 'local-only')
-    assert.equal(toggled.result.structuredContent.extensionsLoaded, false)
-    assert.equal(toggled.result.structuredContent.pluginsLoaded, false)
-
-    const feat = await rpc(5, 'tools/call', {
-      name: 'anvil_router_app_action',
-      arguments: { action: 'toggle_feature', feature: 'localProbe' },
-    })
-    assert.equal(feat.result.structuredContent.config.features.localProbe, true)
-
-    const loaded = await rpc(6, 'tools/call', {
-      name: 'anvil_router_app_action',
-      arguments: { action: 'load_extensions' },
-    })
-    assert.equal(loaded.result.structuredContent.extensionsLoaded, true)
-    assert.equal(loaded.result.structuredContent.pluginsLoaded, true)
+    for (const action of ['set_dlp_mode', 'toggle_write', 'toggle_feature', 'set_sandbox_mode', 'install_ide']) {
+      const result = await rpc(4, 'tools/call', { name: 'anvil_router_app_action', arguments: { action } })
+      assert.equal(result.error.code, -32602)
+    }
+    for (const async of [true, false]) {
+      const result = await rpc(5, 'tools/call', {
+        name: 'delegate_task', arguments: { async, loop: { verifyCmd: 'npm test' } },
+      })
+      assert.match(result.error.message, /allowedVerifyCommands/)
+    }
   } finally {
     child.stdin.end()
     child.kill()

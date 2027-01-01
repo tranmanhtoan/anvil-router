@@ -20,7 +20,9 @@ The Orca plugin bundles:
 ## Core Pillars
 
 1. **IDE-Agnostic MCP Server, Lazy MCP Gateway & 1-Command Installer**:
-   - Exposes `delegate_task` (with `isolation: "worktree"`, `loop`, `async`), `cross_review` (`single` & `consensus`), `sidekick_fanout`, `anvil_rewind`, `task_status`/`task_result`, `router_status`, opt-in Lazy MCP Proxy (`search_tools`/`describe_tool`/`call_tool`), and `open_anvil_router` (isolated MCP App UI) over standard JSON-RPC stdio.
+   - Exposes `delegate_task` (with `isolation: "worktree"`, `loop`, `async`), `cross_review` (`single` & `consensus`), `sidekick_fanout`, `anvil_rewind`, `task_status`/`task_result`, `router_status`, opt-in Lazy MCP Proxy (`search_tools`/`describe_tool`/`call_tool`), and `open_anvil_router` (read-only MCP App UI) over standard JSON-RPC stdio.
+   - Change security settings in the trusted Orca panel or CLI. MCP cannot change settings or install extensions.
+   - MCP verification loops are disabled by default. To opt in, add `"allowedVerifyCommands": ["npm test"]` to the local router config. Only allow commands you trust in the selected workspace, including any scripts they run. Exact matches still pass through the config guard, repo policy and configured sandbox mode.
    - Install into any supported IDE/CLI with `node bin/cli.mjs install <antigravity|cursor|claude-code|codex|kiro|all> [--apply]` (defaults to `--dry-run`).
 2. **Bidirectional DLP Firewall, Repo Policy & OS-Kernel Sandboxing**:
    - Scans outbound prompts/diffs (with optional in-RAM AES-256-GCM local rehydration) and inbound outputs (`PostToolUse` secret + prompt-injection guard).

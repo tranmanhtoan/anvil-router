@@ -3,6 +3,9 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { shellTouchesDataDir } from './config-guard.mjs'
+import { evaluateCommandPolicy, loadRepoPolicy } from './policy.mjs'
+import { wrapCommandWithSandbox } from './sandbox.mjs'
 import { compactDiff, compactOutput } from './aci.mjs'
 import { spawnWithStdin } from './backends.mjs'
 import { atomicWriteFileSync, getDataDir, normForCompare } from './config.mjs'
@@ -198,13 +201,6 @@ export async function runInWorktree(cwd, fn) {
   }
 }
 
-async function runVerifyCommand(cwd, verifyCmd) {
-  if (IS_WIN) {
-    return spawnWithStdin('cmd', ['/c', verifyCmd], { cwd, timeoutMs: VERIFY_TIMEOUT_MS })
-  }
-  return spawnWithStdin('sh', ['-c', verifyCmd], { cwd, timeoutMs: VERIFY_TIMEOUT_MS })
-}
-
 async function captureCompactGitDiff(cwd) {
   if (!(await isGitRepo(cwd))) return ''
   let diffRes = await git(cwd, ['diff', 'HEAD'])
@@ -218,12 +214,28 @@ async function captureCompactGitDiff(cwd) {
  * Stateless backpressure loop: runs `runTurn` followed by `verifyCmd` up to `maxIter` (clamped [1, 5]).
  * Each retry receives only the compacted current git diff and compacted verification output.
  */
-export async function runBackpressureLoop({ cwd, verifyCmd, maxIter = 3, runTurn }) {
+export async function runBackpressureLoop({
+  cwd, verifyCmd, maxIter = 3, runTurn,
+  dataDir = getDataDir(), repoPolicy = loadRepoPolicy(cwd), sandboxMode = 'auto',
+}) {
   const rawIter = Number(maxIter)
   const limit = Number.isFinite(rawIter) ? Math.min(5, Math.max(1, Math.trunc(rawIter))) : 3
 
   if (!verifyCmd || typeof verifyCmd !== 'string') {
     return { ok: false, iterations: 0, lastTurn: null, verifyOutput: '', error: 'Missing verifyCmd' }
+  }
+
+  const denied = evaluateCommandPolicy(repoPolicy, verifyCmd)
+  if (denied.denied || shellTouchesDataDir(verifyCmd, dataDir)) {
+    return { ok: false, iterations: 0, lastTurn: null, verifyOutput: '', error: denied.reason || 'Blocked by config_guard' }
+  }
+  let wrapped
+  try {
+    wrapped = wrapCommandWithSandbox(IS_WIN ? 'cmd' : 'sh', [IS_WIN ? '/c' : '-c', verifyCmd], {
+      cwd, writeMode: true, sandboxMode,
+    })
+  } catch (err) {
+    return { ok: false, iterations: 0, lastTurn: null, verifyOutput: '', error: err.message }
   }
 
   let feedback = ''
@@ -237,7 +249,7 @@ export async function runBackpressureLoop({ cwd, verifyCmd, maxIter = 3, runTurn
       return { ok: false, iterations: iter, lastTurn: turnResult, verifyOutput: '' }
     }
 
-    const verify = await runVerifyCommand(cwd, verifyCmd)
+    const verify = await spawnWithStdin(wrapped.cmd, wrapped.args, { cwd, timeoutMs: VERIFY_TIMEOUT_MS })
     const combined = [verify.stdout, verify.stderr].filter(Boolean).join('\n')
     verifyOutput = compactOutput(combined, 4000)
 

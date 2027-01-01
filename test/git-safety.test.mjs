@@ -196,3 +196,30 @@ test('runBackpressureLoop clamps maxIter to [1, 5] and reports failure when veri
     rmSync(repoDir, { recursive: true, force: true })
   }
 })
+
+test('verification enforces repo policy and config_guard before a turn', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'anvil-verify-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  writeFileSync(join(cwd, '.anvil-policy.json'), JSON.stringify({ denyCommands: ['forbidden'] }))
+  for (const [verifyCmd, reason] of [['forbidden', /denyCommands/], ['echo change > ~/.anvil-router/config.json', /config_guard/]]) {
+    const result = await runBackpressureLoop({ cwd, verifyCmd, runTurn: () => assert.fail('unexpected turn') })
+    assert.equal(result.iterations, 0)
+    assert.match(result.error, reason)
+  }
+})
+
+test('required Seatbelt confines verification writes to the workspace', {
+  skip: process.platform !== 'darwin' || !tmpdir().startsWith('/var/folders/'),
+}, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'anvil-seatbelt-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const cwd = mkdtempSync(join(root, 'workspace-'))
+  const result = await runBackpressureLoop({
+    cwd, sandboxMode: 'required', maxIter: 1,
+    verifyCmd: 'echo inside > inside && echo outside > ../outside',
+    runTurn: () => ({ ok: true }),
+  })
+  assert.equal(result.ok, false)
+  assert.equal(existsSync(join(cwd, 'inside')), true)
+  assert.equal(existsSync(join(root, 'outside')), false)
+})
