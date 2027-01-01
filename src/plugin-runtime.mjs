@@ -1,7 +1,41 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+
+function segment(id) {
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(id)) {
+    throw new Error('Invalid plugin or skill directory')
+  }
+  return id
+}
+
+export function validateSkillDirs(ids) {
+  if (!Array.isArray(ids)) throw new Error('Expected skillDirs array')
+  return Array.from(ids, segment)
+}
+
+export function validateCloneUrl(value) {
+  if (value === '') return ''
+  if (typeof value !== 'string' || !/^https:\/\/[^/\\\s]+(?:\/[^\\\s]*)?$/i.test(value)) {
+    throw new Error('Expected HTTPS clone URL')
+  }
+  const url = new URL(value)
+  if (url.username || url.password) throw new Error('Unexpected credentials in clone URL')
+  return value
+}
+
+// All components are constants or validated segments. Reject even dangling links.
+function runtimePath(home, ...parts) {
+  let target = resolve(home)
+  for (const part of parts) {
+    target = join(target, part)
+    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error('Symlink in plugin runtime path')
+    }
+  }
+  return target
+}
 
 function readJsonOrDefault(filePath, fallback = {}) {
   try {
@@ -20,14 +54,14 @@ function writeJson(filePath, data) {
 }
 
 export function getRuntimePaths(plugin, home = homedir()) {
-  const id = String(plugin?.id || '').trim()
-  const mcpConfigPath = join(home, '.gemini', 'antigravity', 'mcp_config.json')
-  const skillActiveDir = join(home, '.gemini', 'antigravity', 'skills', id)
-  const skillDisabledDir = join(home, '.gemini', 'antigravity', 'skills', '.disabled', id)
-  const configSkillActiveDir = join(home, '.gemini', 'config', 'skills', id)
-  const configSkillDisabledDir = join(home, '.gemini', 'config', 'skills', '.disabled', id)
-  const pluginActiveDir = join(home, '.gemini', 'config', 'plugins', id)
-  const pluginDisabledDir = join(home, '.gemini', 'config', 'plugins', '.disabled', id)
+  const id = segment(plugin?.id)
+  const mcpConfigPath = runtimePath(home, '.gemini', 'antigravity', 'mcp_config.json')
+  const skillActiveDir = runtimePath(home, '.gemini', 'antigravity', 'skills', id)
+  const skillDisabledDir = runtimePath(home, '.gemini', 'antigravity', 'skills', '.disabled', id)
+  const configSkillActiveDir = runtimePath(home, '.gemini', 'config', 'skills', id)
+  const configSkillDisabledDir = runtimePath(home, '.gemini', 'config', 'skills', '.disabled', id)
+  const pluginActiveDir = runtimePath(home, '.gemini', 'config', 'plugins', id)
+  const pluginDisabledDir = runtimePath(home, '.gemini', 'config', 'plugins', '.disabled', id)
   return {
     mcpConfigPath,
     skillActiveDir,
@@ -40,17 +74,18 @@ export function getRuntimePaths(plugin, home = homedir()) {
 }
 
 function getSkillDirs(plugin, home) {
-  const ids = Array.isArray(plugin?.skillDirs) && plugin.skillDirs.length > 0 ? plugin.skillDirs : [plugin.id]
-  const agyBase = join(home, '.gemini', 'antigravity', 'skills')
-  const cfgBase = join(home, '.gemini', 'config', 'skills')
+  const dirs = validateSkillDirs(plugin.skillDirs ?? [])
+  const ids = dirs.length ? dirs : [segment(plugin.id)]
+  const agyBase = runtimePath(home, '.gemini', 'antigravity', 'skills')
+  const cfgBase = runtimePath(home, '.gemini', 'config', 'skills')
   const useConfigBase = ids.some(
-    (sid) => existsSync(join(cfgBase, sid)) || existsSync(join(cfgBase, '.disabled', sid)),
+    (sid) => existsSync(runtimePath(cfgBase, sid)) || existsSync(runtimePath(cfgBase, '.disabled', sid)),
   )
   const base = useConfigBase ? cfgBase : agyBase
   return ids.map((sid) => ({
     id: sid,
-    activeDir: join(base, sid),
-    disabledDir: join(base, '.disabled', sid),
+    activeDir: runtimePath(base, sid),
+    disabledDir: runtimePath(base, '.disabled', sid),
   }))
 }
 
@@ -129,9 +164,8 @@ export function syncPluginToRuntime(plugin, { home = homedir(), allowNetworkClon
   if (!plugin || !plugin.id || plugin.id === 'anvil-router') {
     return { synced: false, reason: 'skipped' }
   }
-  const paths = getRuntimePaths(plugin, home)
-
   try {
+    const paths = getRuntimePaths(plugin, home)
     if (plugin.kind === 'mcp') {
       const cfg = readJsonOrDefault(paths.mcpConfigPath, { mcpServers: {} })
       if (!cfg.mcpServers || typeof cfg.mcpServers !== 'object') cfg.mcpServers = {}
@@ -165,7 +199,7 @@ export function syncPluginToRuntime(plugin, { home = homedir(), allowNetworkClon
         if (!anyRestoredOrPresent) {
           const primary = entries[0]
           mkdirSync(primary.activeDir, { recursive: true })
-          writeFileSync(join(primary.activeDir, 'SKILL.md'), buildSkillMarkdown(plugin), 'utf8')
+          writeFileSync(runtimePath(primary.activeDir, 'SKILL.md'), buildSkillMarkdown(plugin), 'utf8')
         }
         return { synced: true, path: entries[0].activeDir, active: true }
       } else {
@@ -186,27 +220,28 @@ export function syncPluginToRuntime(plugin, { home = homedir(), allowNetworkClon
           } else {
             let cloned = false
             if (allowNetworkClone && plugin.gitCloneUrl) {
+              const url = validateCloneUrl(plugin.gitCloneUrl)
               try {
                 mkdirSync(dirname(paths.pluginActiveDir), { recursive: true })
-                execFileSync('git', ['clone', '--depth', '1', plugin.gitCloneUrl, paths.pluginActiveDir], {
+                execFileSync('git', ['clone', '--depth', '1', '--', url, paths.pluginActiveDir], {
                   stdio: 'ignore',
                   timeout: 30000,
                 })
                 cloned = existsSync(paths.pluginActiveDir)
               } catch {
-                cloned = false
+                throw new Error('Plugin clone failed')
               }
             }
             if (!cloned) {
-              mkdirSync(join(paths.pluginActiveDir, 'rules'), { recursive: true })
-              writeJson(join(paths.pluginActiveDir, 'plugin.json'), {
+              mkdirSync(runtimePath(paths.pluginActiveDir, 'rules'), { recursive: true })
+              writeJson(runtimePath(paths.pluginActiveDir, 'plugin.json'), {
                 name: plugin.id,
                 displayName: plugin.name,
                 version: '1.0.0',
                 description: plugin.description || plugin.name,
               })
               writeFileSync(
-                join(paths.pluginActiveDir, 'rules', 'AGENTS.md'),
+                runtimePath(paths.pluginActiveDir, 'rules', 'AGENTS.md'),
                 `# ${plugin.name}\n\n${plugin.instructions || plugin.description || ''}\n`,
                 'utf8',
               )
@@ -232,8 +267,8 @@ export function uninstallPluginFromRuntime(plugin, { home = homedir() } = {}) {
   if (!plugin || !plugin.id || plugin.id === 'anvil-router') {
     return { removed: false }
   }
-  const paths = getRuntimePaths(plugin, home)
   try {
+    const paths = getRuntimePaths(plugin, home)
     if (plugin.kind === 'mcp') {
       if (existsSync(paths.mcpConfigPath)) {
         const cfg = readJsonOrDefault(paths.mcpConfigPath, { mcpServers: {} })

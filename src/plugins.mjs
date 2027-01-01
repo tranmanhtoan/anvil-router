@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { getDataDir, loadConfig, writeConfig } from './config.mjs'
-import { inspectPluginRuntime, syncPluginToRuntime, uninstallPluginFromRuntime } from './plugin-runtime.mjs'
+import { validateCloneUrl, validateSkillDirs, inspectPluginRuntime, syncPluginToRuntime, uninstallPluginFromRuntime } from './plugin-runtime.mjs'
 
 export const PLUGIN_KINDS = ['mcp', 'plugin', 'skill', 'backend']
 export const BACKEND_TRANSPORTS = ['openai-compatible', 'anthropic-api', 'cli', 'local']
@@ -200,7 +200,7 @@ export function normalizePluginInput(input = {}, existing = null) {
 
   const description = String(input.description ?? existing?.description ?? '').trim()
   const repoUrl = normalizeUrl(input.repoUrl !== undefined ? input.repoUrl : existing?.repoUrl || '')
-  const gitCloneUrl = normalizeUrl(input.gitCloneUrl !== undefined ? input.gitCloneUrl : existing?.gitCloneUrl || '')
+  const gitCloneUrl = validateCloneUrl(input.gitCloneUrl !== undefined ? input.gitCloneUrl : existing?.gitCloneUrl || '')
   const enabled = input.enabled !== undefined ? Boolean(input.enabled) : Boolean(existing?.enabled ?? true)
   const command = String(input.command !== undefined ? input.command : existing?.command || '').trim()
   const args = input.args !== undefined ? normalizeArgs(input.args) : normalizeArgs(existing?.args)
@@ -251,7 +251,7 @@ export function normalizePluginInput(input = {}, existing = null) {
     model,
     models,
     instructions,
-    skillDirs: Array.isArray(input.skillDirs) ? input.skillDirs : (Array.isArray(existing?.skillDirs) ? existing.skillDirs : []),
+    skillDirs: validateSkillDirs(input.skillDirs === undefined ? existing?.skillDirs ?? [] : input.skillDirs),
     builtInCatalog: Boolean(existing?.builtInCatalog),
     createdAt: existing?.createdAt || now,
     updatedAt: now,

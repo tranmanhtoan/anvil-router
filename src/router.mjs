@@ -489,7 +489,10 @@ export async function runWithFailover({
       if (hasLoop) {
         const loopRes = await runBackpressureLoop({
           cwd: execCwd,
-          verifyCmd: loop.verifyCmd.trim(),
+          verifyCmd: loop.verifyCmd,
+          dataDir,
+          repoPolicy,
+          sandboxMode: cfg.sandbox || 'auto',
           maxIter: loop.maxIter ?? 3,
           runTurn: async ({ iteration, feedback }) => {
             const turnPrompt = feedback ? `${prompt}\n\n${feedback}` : prompt

@@ -1292,12 +1292,13 @@
     }
 
     async function callAction(action, payload = {}) {
+      if (action !== 'refresh') return showToast('Read-only MCP panel. Use Orca settings or the CLI for changes.');
       const btn = document.getElementById('btn-refresh');
       if (action === 'refresh' && payload.forceQuota) btn.classList.add('spin');
       try {
         const res = await sendRpc('tools/call', {
-          name: 'anvil_router_app_action',
-          arguments: { action, ...payload },
+          name: 'open_anvil_router',
+          arguments: {},
         });
         if (res?.structuredContent) render(res.structuredContent);
       } catch (err) {

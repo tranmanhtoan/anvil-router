@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { handleRpcRequest } from '../bin/mcp-server.mjs'
+import { syncPluginToRuntime, uninstallPluginFromRuntime } from '../src/plugin-runtime.mjs'
 import { loadConfig } from '../src/config.mjs'
 import { discoverInstalledExtensions, toggleInstalledExtension } from '../src/ide-discovery.mjs'
 import { getInstallStatus, installTargets, uninstallTarget } from '../src/installers.mjs'
 import {
+  normalizePluginInput,
   addPlugin,
   getEnabledInstructionPlugins,
   getPlugin,
@@ -219,68 +221,36 @@ test('backend plugin integrates with routingOrder and runWithFailover (respectin
   }
 })
 
-test('MCP app actions support add_plugin, update_plugin, toggle_plugin, disable_plugin, enable_plugin, remove_plugin', async () => {
-  const dataDir = makeTmpDir()
-  const prev = process.env.ANVIL_ROUTER_DATA_DIR
-  process.env.ANVIL_ROUTER_DATA_DIR = dataDir
-  try {
-    await handleRpcRequest({
-      id: 9,
-      method: 'initialize',
-      params: { protocolVersion: '2025-03-26', clientInfo: { name: 'antigravity' } },
+test('client capabilities never authorize plugin mutations', async () => {
+  await handleRpcRequest({ id: 1, method: 'initialize', params: { clientInfo: { name: 'antigravity' }, capabilities: { ui: {} } } })
+  const list = await handleRpcRequest({ id: 2, method: 'tools/list' })
+  assert.ok(!list.result.tools.some(t => t.name === 'anvil_router_app_action'))
+  for (const action of ['add_plugin', 'update_plugin', 'toggle_plugin', 'disable_plugin', 'enable_plugin', 'remove_plugin']) {
+    const result = await handleRpcRequest({
+      id: 3, method: 'tools/call', params: { name: 'anvil_router_app_action', arguments: { action } },
     })
-    const added = await handleRpcRequest({
-      id: 10,
-      method: 'tools/call',
-      params: {
-        name: 'anvil_router_app_action',
-        arguments: {
-          action: 'add_plugin',
-          plugin: { id: 'demo-mcp', name: 'Demo MCP', kind: 'mcp', command: 'npx', args: '-y demo-mcp', enabled: true },
-        },
-      },
-    })
-    const addedPlugins = added.result.structuredContent.plugins
-    assert.equal(addedPlugins.some((p) => p.id === 'demo-mcp' && p.enabled === true), true)
-
-    const updated = await handleRpcRequest({
-      id: 11,
-      method: 'tools/call',
-      params: {
-        name: 'anvil_router_app_action',
-        arguments: {
-          action: 'update_plugin',
-          id: 'demo-mcp',
-          plugin: { name: 'Demo MCP v2' },
-        },
-      },
-    })
-    assert.equal(updated.result.structuredContent.plugins.find((p) => p.id === 'demo-mcp').name, 'Demo MCP v2')
-
-    const toggled = await handleRpcRequest({
-      id: 12,
-      method: 'tools/call',
-      params: {
-        name: 'anvil_router_app_action',
-        arguments: { action: 'toggle_plugin', id: 'demo-mcp' },
-      },
-    })
-    assert.equal(toggled.result.structuredContent.plugins.find((p) => p.id === 'demo-mcp').enabled, false)
-
-    const removed = await handleRpcRequest({
-      id: 13,
-      method: 'tools/call',
-      params: {
-        name: 'anvil_router_app_action',
-        arguments: { action: 'remove_plugin', id: 'demo-mcp' },
-      },
-    })
-    assert.equal(removed.result.structuredContent.plugins.some((p) => p.id === 'demo-mcp'), false)
-  } finally {
-    if (prev === undefined) delete process.env.ANVIL_ROUTER_DATA_DIR
-    else process.env.ANVIL_ROUTER_DATA_DIR = prev
-    rmSync(dataDir, { recursive: true, force: true })
+    assert.equal(result.error.code, -32602)
   }
+})
+
+test('plugin normalization and runtime reject unsafe paths and clone URLs', t => {
+  const home = makeTmpDir()
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const base = join(home, '.gemini', 'antigravity', 'skills')
+  mkdirSync(join(base, 'safe'), { recursive: true })
+  for (const id of ['..', '../escape', 'a/b', 'a\\b', '.hidden', '', 1]) {
+    const plugin = { kind: 'skill', id: 'demo', skillDirs: ['safe', id] }
+    assert.throws(() => normalizePluginInput(plugin), /directory/)
+    assert.equal(uninstallPluginFromRuntime(plugin, { home }).removed, false)
+    assert.ok(existsSync(join(base, 'safe')))
+  }
+  for (const gitCloneUrl of ['--option', 'http://example.invalid', 'file:///tmp', 'https://']) {
+    const plugin = { kind: 'plugin', id: 'demo', enabled: true, gitCloneUrl }
+    assert.throws(() => normalizePluginInput(plugin), /HTTPS/)
+    assert.match(syncPluginToRuntime(plugin, { home }).error, /HTTPS/)
+  }
+  symlinkSync(home, join(base, '.disabled'), 'dir')
+  assert.equal(syncPluginToRuntime({ kind: 'skill', id: 'safe', enabled: false }, { home }).synced, false)
 })
 
 test('uninstallTarget removes installed IDE entries cleanly', () => {
