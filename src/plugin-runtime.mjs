@@ -89,9 +89,16 @@ function getSkillDirs(plugin, home) {
   }))
 }
 
+// Backends live entirely in config.json and never touch IDE runtime paths.
+function runtimePathsForKind(plugin, home) {
+  if (plugin.kind !== 'backend') return getRuntimePaths(plugin, home)
+  segment(plugin.id)
+  return null
+}
+
 export function inspectPluginRuntime(plugin, { home = homedir() } = {}) {
   if (!plugin || !plugin.id) return { installed: false, active: false, path: '' }
-  const paths = getRuntimePaths(plugin, home)
+  const paths = runtimePathsForKind(plugin, home)
 
   if (plugin.kind === 'mcp') {
     const cfg = readJsonOrDefault(paths.mcpConfigPath, { mcpServers: {} })
@@ -165,7 +172,7 @@ export function syncPluginToRuntime(plugin, { home = homedir(), allowNetworkClon
     return { synced: false, reason: 'skipped' }
   }
   try {
-    const paths = getRuntimePaths(plugin, home)
+    const paths = runtimePathsForKind(plugin, home)
     if (plugin.kind === 'mcp') {
       const cfg = readJsonOrDefault(paths.mcpConfigPath, { mcpServers: {} })
       if (!cfg.mcpServers || typeof cfg.mcpServers !== 'object') cfg.mcpServers = {}
@@ -268,7 +275,7 @@ export function uninstallPluginFromRuntime(plugin, { home = homedir() } = {}) {
     return { removed: false }
   }
   try {
-    const paths = getRuntimePaths(plugin, home)
+    const paths = runtimePathsForKind(plugin, home)
     if (plugin.kind === 'mcp') {
       if (existsSync(paths.mcpConfigPath)) {
         const cfg = readJsonOrDefault(paths.mcpConfigPath, { mcpServers: {} })

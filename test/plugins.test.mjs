@@ -154,7 +154,9 @@ test('backend plugin integrates with routingOrder and runWithFailover (respectin
   const dataDir = makeTmpDir()
   const wsDir = makeTmpDir('anvil-ws-')
   try {
-    addPlugin(
+    const opts = { home: wsDir }
+    symlinkSync(dataDir, join(wsDir, '.gemini'), 'dir')
+    const added = addPlugin(
       {
         id: 'deepseek',
         name: 'DeepSeek',
@@ -166,8 +168,11 @@ test('backend plugin integrates with routingOrder and runWithFailover (respectin
         model: 'deepseek-chat',
         enabled: true,
       },
-      dataDir,
+      dataDir, opts,
     )
+    assert.equal(added.runtime.synced, true)
+    assert.equal(added.runtimePath, 'config.json')
+    assert.deepEqual(uninstallPluginFromRuntime(added, opts), { removed: true })
 
     const cfg = loadConfig(dataDir)
     const dsIdx = cfg.routingOrder.indexOf('deepseek')
@@ -194,7 +199,7 @@ test('backend plugin integrates with routingOrder and runWithFailover (respectin
     assert.equal(res.vendor, 'deepseek')
     assert.equal(res.output, 'handled by deepseek:deepseek-chat')
 
-    setPluginEnabled('deepseek', false, dataDir)
+    setPluginEnabled('deepseek', false, dataDir, opts)
     const resAfterDisable = await runWithFailover({
       tier: 'medium',
       prompt: 'Hello after disable',
@@ -213,7 +218,7 @@ test('backend plugin integrates with routingOrder and runWithFailover (respectin
     assert.equal(resAfterDisable.ok, true)
     assert.notEqual(resAfterDisable.backend, 'deepseek')
 
-    removePlugin('deepseek', dataDir)
+    removePlugin('deepseek', dataDir, opts)
     assert.equal(loadConfig(dataDir).routingOrder.includes('deepseek'), false)
   } finally {
     rmSync(dataDir, { recursive: true, force: true })
