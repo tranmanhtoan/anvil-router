@@ -64,6 +64,8 @@ test('MCP stdio server isolates MCP App tools/resources when --mcp-app is not en
     const resRead = await rpc(4, 'resources/read', { uri: 'ui://anvil-router/panel.html' })
     assert.equal(resRead.error.code, -32602)
 
+    const blockedChange = await rpc(7, 'tools/call', { name: 'anvil_confirm_change', arguments: {} })
+    assert.equal(blockedChange.error.code, -32601)
     const blockedAction = await rpc(5, 'tools/call', {
       name: 'anvil_router_app_action',
       arguments: { action: 'toggle_write' },
@@ -82,7 +84,7 @@ test('MCP stdio server isolates MCP App tools/resources when --mcp-app is not en
   }
 })
 
-test('MCP stdio server exposes read-only MCP App status when --mcp-app is enabled', async () => {
+test('MCP stdio server exposes MCP App status and app-only approval requests when --mcp-app is enabled', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'anvil-router-mcp-app-'))
   const { child, rpc } = spawnServer(dataDir, ['--mcp-app'])
 
@@ -93,10 +95,27 @@ test('MCP stdio server exposes read-only MCP App status when --mcp-app is enable
 
     const tools = await rpc(2, 'tools/list')
     const names = tools.result.tools.map((t) => t.name)
-    assert.deepEqual(names, ['delegate_task', 'cross_review', 'sidekick_fanout', 'anvil_rewind', 'task_status', 'task_result', 'router_status', 'open_anvil_router'])
+    assert.deepEqual(names, ['delegate_task', 'cross_review', 'sidekick_fanout', 'anvil_rewind', 'task_status', 'task_result', 'router_status', 'open_anvil_router', 'anvil_confirm_change'])
+    assert.deepEqual(tools.result.tools.at(-1)._meta.ui.visibility, ['app'])
+    const invalid = await rpc(31, 'tools/call', { name: 'anvil_confirm_change', arguments: { action: 'toggle_write' } })
+    assert.ok(invalid.error)
+    const inventory = await rpc(32, 'tools/call', { name: 'open_anvil_router', arguments: { includeExtensions: true } })
+    assert.equal(inventory.result.structuredContent.extensionsLoaded, true)
+    assert.ok(Array.isArray(inventory.result.structuredContent.installedExtensions))
 
     const panel = await rpc(3, 'resources/read', { uri: 'ui://anvil-router/panel.html' })
-    assert.ok(panel.result.contents[0].text.includes('Anvil Router'))
+    const html = panel.result.contents[0].text
+    assert.ok(html.includes('Anvil Router'))
+    assert.ok(html.includes('liveQuotaTitle'))
+    assert.ok(html.includes('sec-unconf'))
+    assert.ok(html.includes('kpi-grid'))
+    assert.ok(html.includes('sec-ext'))
+    assert.doesNotThrow(() => new Function(html.split('<script>')[1].split('</script>')[0]))
+
+    const opened = await rpc(30, 'tools/call', { name: 'open_anvil_router', arguments: {} })
+    assert.equal(opened.result.structuredContent.extensionsLoaded, false)
+    assert.ok(opened.result.structuredContent?.backendStates)
+    assert.ok(opened.result.structuredContent.backendStates.codex?.statusLabel)
 
     for (const action of ['set_dlp_mode', 'toggle_write', 'toggle_feature', 'set_sandbox_mode', 'install_ide']) {
       const result = await rpc(4, 'tools/call', { name: 'anvil_router_app_action', arguments: { action } })

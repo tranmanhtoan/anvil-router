@@ -134,10 +134,36 @@ test('evaluateToolAfterEvent flags leaked secrets and prompt injection markers',
   }
 })
 
-test('buildWorkerSnapshot returns sanitized structured snapshot for Orca panel', () => {
+test('buildWorkerSnapshot returns sanitized structured snapshot with today ledger and friendly states', () => {
   const dataDir = makeTempDir('anvil-snap-')
   const wsDir = makeTempDir('anvil-ws-')
   try {
+    const now = new Date()
+    const yesterday = new Date(now.getTime() - 26 * 60 * 60 * 1000)
+    writeFileSync(
+      join(dataDir, 'ledger.jsonl'),
+      [
+        JSON.stringify({
+          ts: yesterday.toISOString(),
+          kind: 'delegate',
+          backend: 'codex',
+          ok: true,
+          usage: { input: 1000, output: 200 },
+          estimatedCostUsd: 0.01,
+        }),
+        JSON.stringify({
+          ts: now.toISOString(),
+          kind: 'delegate',
+          backend: 'codex',
+          ok: true,
+          cachedHit: true,
+          usage: { input: 500, output: 100 },
+          estimatedCostUsd: 0.02,
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+
     const snap = buildWorkerSnapshot({
       dataDir,
       workspace: { id: 'ws-1', name: 'demo', branch: 'main', path: wsDir },
@@ -148,7 +174,11 @@ test('buildWorkerSnapshot returns sanitized structured snapshot for Orca panel',
     assert.equal(snap.config.dlpMode, 'redact')
     assert.equal(snap.workspace.name, 'demo')
     assert.ok(Array.isArray(snap.backends) && snap.backends.length >= 4)
-    assert.equal(snap.ledger.totalCalls, 0)
+    assert.equal(typeof snap.backends[0].statusLabel, 'string')
+    assert.equal(snap.ledger.totalCalls, 2)
+    assert.equal(snap.ledger.today.calls, 1)
+    assert.equal(snap.ledger.today.estimatedSavedCalls, 1)
+    assert.equal(snap.ledger.today.estimatedCostUsd, 0.02)
   } finally {
     rmSync(dataDir, { recursive: true, force: true })
     rmSync(wsDir, { recursive: true, force: true })

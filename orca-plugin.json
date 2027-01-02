@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "anvil-router",
   "name": "Anvil Router",
-  "version": "1.0.0",
-  "description": "Zero-dependency MCP Agent Router for Orca: Cross-Model Code Review (single & consensus), Deterministic Secret Redaction (DLP) with Local-Only LLM fallback, prompt-injection & repo-policy guardrails, and worktree shadow checkpoints.",
+  "version": "1.1.0",
+  "description": "Route AI tasks across local and cloud backends, track quotas and costs, manage skills and MCP servers, and review code across models. Includes secret redaction and workspace checkpoints.",
   "author": {
     "name": "tranmanhtoan",
     "url": "https://github.com/tranmanhtoan"

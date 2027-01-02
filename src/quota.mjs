@@ -1,22 +1,25 @@
 // Live quota & status fetcher (zero dependencies).
 // - Codex: queries `codex app-server --stdio` (`account/rateLimits/read`), with ~/.codex/sessions fallback + CLI probe
 // - Claude / OpenCode: probes CLI availability on PATH / EXTRA_PATHS
-// - Antigravity: queries `agy usage --json` if available
+// - Antigravity: queries local daemon (`hub_*.json` -> RetrieveUserQuotaSummary) with `agy usage --json` fallback
+// - Paid API Balances (opt-in when configured): OpenRouter / DeepSeek USD balance with 5m cache
 // - Local LLM: probes LM Studio / Ollama / vLLM / oMLX
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { augmentedEnv, checkCommandExists, probeLocalServer, spawnWithStdin } from './backends.mjs'
-import { atomicWriteFileSync, getDataDir } from './config.mjs'
+import { atomicWriteFileSync, getVersion, getDataDir } from './config.mjs'
 import { resolveSecret } from './sandbox.mjs'
 
 const CACHE_TTL_MS = 120_000
+const BALANCE_CACHE_TTL_MS = 300_000
+const balanceCache = new Map()
 let cachedSnapshot = null
 let cachedAt = 0
 let inFlightFetch = null
 
-function formatResetIn(resetsAtMs, now = Date.now()) {
+export function formatResetIn(resetsAtMs, now = Date.now()) {
   if (!resetsAtMs || resetsAtMs <= now) return ''
   const diffMin = Math.max(1, Math.round((resetsAtMs - now) / 60000))
   if (diffMin < 60) return `${diffMin}m`
@@ -123,7 +126,7 @@ function queryCodexAppServer(timeoutMs = 4500) {
           jsonrpc: '2.0',
           id: 1,
           method: 'initialize',
-          params: { clientInfo: { name: 'anvil-router', version: '1.0.0' } },
+          params: { clientInfo: { name: 'anvil-router', version: getVersion() } },
         }) + '\n',
       )
     } catch {
@@ -228,7 +231,98 @@ export function parseAntigravityUsageJson(data, now = Date.now()) {
   return { available: pools.length > 0, gemini, thirdParty, pools }
 }
 
+export function parseAntigravityHubJson(data, now = Date.now()) {
+  const groups = data?.response?.groups
+  if (!Array.isArray(groups) || groups.length === 0) {
+    return { available: false, source: 'none', gemini: null, thirdParty: null, pools: [] }
+  }
+
+  const normalizedGroups = groups.map((g) => ({
+    name: String(g?.displayName || g?.name || ''),
+    buckets: (Array.isArray(g?.buckets) ? g.buckets : []).map((b) => ({
+      id: b?.id || b?.window || '',
+      window: b?.window || '',
+      remaining_fraction: typeof b?.remainingFraction === 'number' ? b.remainingFraction : b?.remaining_fraction,
+      reset_time: b?.resetTime || b?.reset_time || null,
+    })),
+  }))
+
+  const parsed = parseAntigravityUsageJson({ command: { data: { groups: normalizedGroups } } }, now)
+  return { ...parsed, source: parsed.available ? 'daemon' : 'none' }
+}
+
+export async function queryAntigravityHub({
+  daemonDir = join(homedir(), '.gemini', 'antigravity', 'daemon'),
+  fetchImpl = fetch,
+  now = Date.now(),
+  timeoutMs = 2500,
+} = {}) {
+  let files = []
+  try {
+    const dirStat = lstatSync(daemonDir)
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null
+    files = readdirSync(daemonDir).filter((name) => /^hub_.*\.json$/.test(name))
+  } catch {
+    return null
+  }
+  if (files.length === 0) return null
+
+  const hubs = []
+  for (const name of files) {
+    const full = join(daemonDir, name)
+    try {
+      const info = lstatSync(full)
+      if (info.isSymbolicLink() || !info.isFile()) continue
+      const parsed = JSON.parse(readFileSync(full, 'utf8'))
+      const { pid, httpPort, csrfToken } = parsed || {}
+      if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(httpPort) || httpPort < 1 || httpPort > 65535 || typeof csrfToken !== 'string' || !csrfToken) {
+        continue
+      }
+      try {
+        process.kill(pid, 0)
+      } catch (err) {
+        if (err?.code !== 'EPERM') continue
+      }
+      hubs.push({ httpPort, csrfToken, mtime: info.mtimeMs })
+    } catch {
+      // daemon may be rotating hub file
+    }
+  }
+
+  hubs.sort((a, b) => b.mtime - a.mtime)
+  for (const hub of hubs.slice(0, 3)) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const res = await fetchImpl(`http://127.0.0.1:${hub.httpPort}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'X-Codeium-Csrf-Token': hub.csrfToken,
+        },
+        body: '{"forceRefresh":true}',
+        redirect: 'error',
+        signal: controller.signal,
+      })
+      if (!res.ok) continue
+      const json = await res.json()
+      const parsed = parseAntigravityHubJson(json, now)
+      if (parsed.available) return parsed
+    } catch {
+      // try next hub
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  return null
+}
+
 async function queryAntigravityQuota() {
+  // Fast-path: query Antigravity local language server daemon directly (~20ms, works without `agy` CLI)
+  const fromHub = await queryAntigravityHub()
+  if (fromHub?.available) return fromHub
+
   const agyCandidates = [
     join(homedir(), '.gemini', 'bin', 'agy'),
     'agy',
@@ -243,13 +337,349 @@ async function queryAntigravityQuota() {
     try {
       const data = JSON.parse(res.stdout)
       const parsed = parseAntigravityUsageJson(data)
-      if (parsed.available) return parsed
+      if (parsed.available) return { ...parsed, source: 'cli' }
     } catch {
       // ignore parse errors
     }
     break
   }
-  return { available: false, gemini: null, thirdParty: null, pools: [] }
+  return { available: false, source: 'none', gemini: null, thirdParty: null, pools: [] }
+}
+
+function detectBalanceProvider(backendId, backendCfg = {}) {
+  const rawUrl = String(backendCfg?.baseUrl || '').trim()
+  if (rawUrl) {
+    try {
+      const origin = new URL(rawUrl).origin.toLowerCase()
+      if (origin === 'https://openrouter.ai') return 'openrouter'
+      if (origin === 'https://api.deepseek.com') return 'deepseek'
+      return null
+    } catch {
+      return null
+    }
+  }
+  const id = String(backendId || '').toLowerCase()
+  if (id === 'openrouter') return 'openrouter'
+  if (id === 'deepseek' || id === 'deepseek-official') return 'deepseek'
+  return null
+}
+
+export async function fetchApiBalances(backends = {}, {
+  resolveSecretFn = resolveSecret,
+  fetchImpl = fetch,
+  now = Date.now(),
+  force = false,
+  timeoutMs = 4000,
+} = {}) {
+  const out = {}
+  const tasks = []
+
+  for (const [id, cfg] of Object.entries(backends || {})) {
+    if (!cfg || typeof cfg !== 'object') continue
+    const provider = detectBalanceProvider(id, cfg)
+    if (!provider) continue
+    const envName = cfg.apiKeyEnv || (provider === 'openrouter' ? 'OPENROUTER_API_KEY' : 'DEEPSEEK_API_KEY')
+    const secret = resolveSecretFn(envName)
+    if (!secret) continue
+
+    const cached = balanceCache.get(id)
+    if (!force && cached && now - cached.at < BALANCE_CACHE_TTL_MS) {
+      out[id] = cached.value
+      continue
+    }
+
+    tasks.push((async () => {
+      const url = provider === 'openrouter'
+        ? 'https://openrouter.ai/api/v1/credits'
+        : 'https://api.deepseek.com/user/balance'
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      try {
+        const res = await fetchImpl(url, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${secret}` },
+          redirect: 'error',
+          signal: controller.signal,
+        })
+        if (!res.ok) {
+          const state = res.status === 401 ? 'auth' : res.status === 402 ? 'payment' : res.status === 429 ? 'limited' : 'error'
+          out[id] = { ok: false, state, provider, asOf: new Date(now).toISOString() }
+          return
+        }
+        const json = await res.json()
+        let entry = null
+        if (provider === 'openrouter') {
+          const totalCredits = Number(json?.data?.total_credits)
+          const totalUsage = Number(json?.data?.total_usage)
+          if (Number.isFinite(totalCredits) && Number.isFinite(totalUsage)) {
+            entry = {
+              ok: true,
+              state: 'ok',
+              provider,
+              currency: 'USD',
+              remaining: Number(Math.max(0, totalCredits - totalUsage).toFixed(4)),
+              totalCredits,
+              totalUsage,
+              asOf: new Date(now).toISOString(),
+            }
+          }
+        } else if (provider === 'deepseek') {
+          const infos = Array.isArray(json?.balance_infos) ? json.balance_infos : []
+          const picked = infos.find((b) => String(b?.currency || '').toUpperCase() === 'USD') || infos[0]
+          const total = Number(picked?.total_balance)
+          if (picked && Number.isFinite(total)) {
+            entry = {
+              ok: true,
+              state: 'ok',
+              provider,
+              currency: String(picked.currency || 'USD').toUpperCase(),
+              remaining: Number(total.toFixed(4)),
+              asOf: new Date(now).toISOString(),
+            }
+          }
+        }
+        if (entry) {
+          balanceCache.set(id, { at: now, value: entry })
+          out[id] = entry
+        }
+      } catch {
+        if (cached) out[id] = { ...cached.value, stale: true }
+      } finally {
+        clearTimeout(timer)
+      }
+    })())
+  }
+
+  if (tasks.length > 0) await Promise.allSettled(tasks)
+  return out
+}
+
+export function createQuotaAlertEvaluator({ lowQuotaPercent = 20, lowBalanceUsd = 2 } = {}) {
+  const firedQuota = new Map() // key -> Set<cycleKey>
+  const firedBalance = new Set()
+  let quotaThreshold = Math.max(1, Math.min(90, Math.round(Number(lowQuotaPercent) || 20)))
+  let balanceThreshold = Math.max(0.1, Number(lowBalanceUsd) || 2)
+
+  function checkWindow(key, label, remaining, resetsAt, alerts) {
+    if (typeof remaining !== 'number' || !Number.isFinite(remaining)) return
+    const cycleKey = resetsAt ? String(Math.trunc(Number(resetsAt))) : 'active'
+    if (remaining > quotaThreshold) {
+      firedQuota.delete(key)
+      return
+    }
+    let fired = firedQuota.get(key)
+    if (!fired) {
+      fired = new Set()
+      firedQuota.set(key, fired)
+    }
+    if (fired.has(cycleKey)) return
+    fired.add(cycleKey)
+    while (fired.size > 12) fired.delete(fired.values().next().value)
+    alerts.push({
+      kind: 'low_quota',
+      pool: key,
+      label,
+      remaining,
+      threshold: quotaThreshold,
+      cycleKey,
+      message: `${label} quota is low: ${remaining}% left (threshold ${quotaThreshold}%). Failover ready.`,
+    })
+  }
+
+  return {
+    setThresholds({ lowQuotaPercent: q, lowBalanceUsd: b } = {}) {
+      if (q !== undefined) quotaThreshold = Math.max(1, Math.min(90, Math.round(Number(q) || 20)))
+      if (b !== undefined) balanceThreshold = Math.max(0.1, Number(b) || 2)
+    },
+    evaluate(quota) {
+      if (!quota || typeof quota !== 'object') return []
+      const alerts = []
+
+      if (quota.codex?.available) {
+        if (quota.codex.primary) {
+          checkWindow('codex:5h', 'Codex 5h', quota.codex.primary.remaining, quota.codex.primary.resetsAt, alerts)
+        }
+        if (quota.codex.secondary) {
+          checkWindow('codex:7d', 'Codex 7d', quota.codex.secondary.remaining, quota.codex.secondary.resetsAt, alerts)
+        }
+      }
+
+      if (quota.antigravity?.available && Array.isArray(quota.antigravity.pools)) {
+        for (const p of quota.antigravity.pools) {
+          checkWindow(`ag:${p.label}`, `Antigravity ${p.label}`, p.remaining, p.resetsAt, alerts)
+        }
+      }
+
+      if (quota.balances && typeof quota.balances === 'object') {
+        for (const [id, bal] of Object.entries(quota.balances)) {
+          if (!bal?.ok || String(bal.currency || '').toUpperCase() !== 'USD' || typeof bal.remaining !== 'number') continue
+          if (bal.remaining >= balanceThreshold) {
+            firedBalance.delete(id)
+          } else if (!firedBalance.has(id)) {
+            firedBalance.add(id)
+            alerts.push({
+              kind: 'low_balance',
+              pool: id,
+              label: id,
+              remaining: bal.remaining,
+              threshold: balanceThreshold,
+              cycleKey: 'balance',
+              message: `${id} balance is low: $${bal.remaining.toFixed(2)} left (below $${balanceThreshold.toFixed(2)}).`,
+            })
+          }
+        }
+      }
+
+      return alerts
+    },
+    reset() {
+      firedQuota.clear()
+      firedBalance.clear()
+    },
+  }
+}
+
+export function describeBackendState(info = {}, now = Date.now()) {
+  const {
+    id = '',
+    kind = 'cli',
+    enabled = false,
+    available = true,
+    healthState = 'healthy',
+    lastFailureClass = null,
+    downUntil = 0,
+    balance = null,
+    envName = '',
+  } = info
+
+  if (!enabled) {
+    return {
+      statusLabel: available ? 'Off' : 'Not set up',
+      tone: 'neutral',
+      resting: false,
+      action: null,
+      hint: available ? 'Paused by user' : (kind === 'api' || kind === 'openai-compatible' || kind === 'anthropic-api'
+        ? `Set ${envName || 'API key'} in env or OS Keychain`
+        : kind === 'local'
+          ? 'Start LM Studio (:1234) or Ollama (:11434)'
+          : `Install ${id} CLI to enable`),
+    }
+  }
+
+  if (!available) {
+    if (kind === 'api' || kind === 'openai-compatible' || kind === 'anthropic-api') {
+      return {
+        statusLabel: 'Key needed',
+        tone: 'warning',
+        resting: false,
+        action: 'set_key',
+        hint: `Set ${envName || 'API key'} in env or OS Keychain, then click Refresh.`,
+      }
+    }
+    if (kind === 'local') {
+      return {
+        statusLabel: 'Offline',
+        tone: 'neutral',
+        resting: false,
+        action: 'refresh',
+        hint: 'Start LM Studio (:1234) or Ollama (:11434), then click Refresh.',
+      }
+    }
+    return {
+      statusLabel: 'CLI missing',
+      tone: 'warning',
+      resting: false,
+      action: 'install_cli',
+      hint: id === 'codex'
+        ? 'Run: npm i -g @openai/codex && codex login'
+        : id === 'claude'
+          ? 'Run: npm i -g @anthropic-ai/claude-code && claude'
+          : id === 'opencode'
+            ? 'Run: brew install opencode'
+            : `Ensure "${id}" CLI is installed on PATH.`,
+    }
+  }
+
+  if (balance && balance.ok === false && (balance.state === 'auth' || balance.state === 'payment')) {
+    return {
+      statusLabel: balance.state === 'payment' ? 'Out of credit' : 'Auth expired',
+      tone: 'danger',
+      resting: false,
+      action: 'reset_health',
+      hint: balance.state === 'payment'
+        ? 'Billing balance exhausted. Top up credits or rely on failover.'
+        : 'API key rejected (401). Update key in env/Keychain and refresh.',
+    }
+  }
+
+  const isRestingClass = lastFailureClass === 'rate_limited' || lastFailureClass === 'rate_limit' || lastFailureClass === 'quota'
+  const remainingRest = downUntil > now ? formatResetIn(downUntil, now) : ''
+  if (healthState === 'down' && isRestingClass) {
+    return {
+      statusLabel: remainingRest ? `Resting · ${remainingRest}` : 'Resting',
+      tone: 'warning',
+      resting: true,
+      action: 'reset_health',
+      hint: 'Temporarily cooling down after rate limit. Anvil auto-routes to the next ready backend.',
+    }
+  }
+
+  if (healthState === 'down') {
+    if (lastFailureClass === 'auth_required' || lastFailureClass === 'auth') {
+      return {
+        statusLabel: 'Auth expired',
+        tone: 'danger',
+        resting: false,
+        action: 'reset_health',
+        hint: 'Sign-in or API key expired. Re-authenticate, then click Reset health.',
+      }
+    }
+    if (lastFailureClass === 'billing') {
+      return {
+        statusLabel: 'Billing limit',
+        tone: 'danger',
+        resting: false,
+        action: 'reset_health',
+        hint: 'Provider billing limit reached. Add balance or switch priority.',
+      }
+    }
+    return {
+      statusLabel: remainingRest ? `Cooldown · ${remainingRest}` : 'Needs check',
+      tone: 'danger',
+      resting: false,
+      action: 'reset_health',
+      hint: lastFailureClass ? `Last error: ${lastFailureClass}. Click Reset health to retry now.` : 'Temporary error. Click Reset health to retry.',
+    }
+  }
+
+  if (healthState === 'probation') {
+    return {
+      statusLabel: 'Recovering',
+      tone: 'warning',
+      resting: false,
+      action: null,
+      hint: 'Testing recovery on next request.',
+    }
+  }
+
+  if (balance?.ok && typeof balance.remaining === 'number') {
+    const sym = String(balance.currency || 'USD').toUpperCase() === 'USD' ? '$' : `${balance.currency} `
+    return {
+      statusLabel: `${sym}${balance.remaining.toFixed(2)}`,
+      tone: balance.remaining < 2 ? 'warning' : 'success',
+      resting: false,
+      action: null,
+      hint: 'Live balance ready',
+    }
+  }
+
+  return {
+    statusLabel: 'Ready',
+    tone: 'success',
+    resting: false,
+    action: null,
+    hint: '',
+  }
 }
 
 export function readCachedQuotaSnapshot(dataDir = getDataDir()) {
@@ -283,14 +713,15 @@ export function getInstantQuotaSnapshot(dataDir = getDataDir()) {
       codexCli: { available: false, path: '' },
       claude: { available: false, path: '' },
       opencode: { available: false, path: '' },
-      antigravity: { available: false, gemini: null, thirdParty: null, pools: [] },
+      antigravity: { available: false, source: 'none', gemini: null, thirdParty: null, pools: [] },
       local: { available: false, baseUrl: '', model: '', models: [] },
+      balances: {},
     },
     stale: true,
   }
 }
 
-export async function fetchQuotaSnapshot(localCfg = {}, { force = false, dataDir = getDataDir(), probeLocal = true } = {}) {
+export async function fetchQuotaSnapshot(localCfg = {}, { force = false, dataDir = getDataDir(), probeLocal = true, backends = null } = {}) {
   const now = Date.now()
   if (!force && cachedSnapshot && now - cachedAt < CACHE_TTL_MS) {
     return cachedSnapshot
@@ -301,13 +732,14 @@ export async function fetchQuotaSnapshot(localCfg = {}, { force = false, dataDir
 
   const run = (async () => {
     const prevLocal = cachedSnapshot?.local || { available: false, baseUrl: localCfg?.baseUrl || '', model: localCfg?.model || '', models: [] }
-    const [codexLive, agy, local, codexCli, claudeCli, opencodeCli] = await Promise.all([
+    const [codexLive, agy, local, codexCli, claudeCli, opencodeCli, balances] = await Promise.all([
       queryCodexAppServer(3500),
       queryAntigravityQuota(),
       probeLocal ? probeLocalServer(localCfg) : Promise.resolve(prevLocal),
       checkCommandExists('codex'),
       checkCommandExists('claude'),
       checkCommandExists('opencode'),
+      backends ? fetchApiBalances(backends, { force }) : Promise.resolve({}),
     ])
 
     const codex = codexLive || readCodexSessionFallback() || {
@@ -326,6 +758,7 @@ export async function fetchQuotaSnapshot(localCfg = {}, { force = false, dataDir
       opencode: { available: opencodeCli.available, path: opencodeCli.path },
       antigravity: agy,
       local,
+      balances,
     }
     cachedAt = cachedSnapshot.fetchedAt
     try {

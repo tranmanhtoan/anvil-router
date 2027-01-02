@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -179,6 +179,7 @@ function scanCodexTomlMcp(filePath) {
   let match
   while ((match = sectionRe.exec(text)) !== null) {
     const id = match[1].trim()
+    if (id.includes('.') && !/^["'].+["']$/.test(id)) continue
     const body = match[2] || ''
     const disabledMatch = body.match(/^\s*enabled\s*=\s*false\s*$/m)
     const cmdMatch = body.match(/^\s*command\s*=\s*"([^"]+)"/m)
@@ -202,7 +203,7 @@ function scanCodexTomlMcp(filePath) {
 function safeMoveDir(src, dest) {
   if (!existsSync(src)) return false
   mkdirSync(dirname(dest), { recursive: true })
-  if (existsSync(dest)) rmSync(dest, { recursive: true, force: true })
+  if (existsSync(dest)) throw new Error('Destination already exists. Both copies were preserved.')
   renameSync(src, dest)
   return true
 }
@@ -290,6 +291,9 @@ export function discoverInstalledExtensions({ home = homedir() } = {}) {
       filePath: join(home, '.kiro', 'settings', 'mcp.json'),
     }),
 
+    ...scanDirExtensions({
+      ide: 'codex', kind: 'skill', sourceKey: 'codex-skills', baseDir: join(home, '.codex', 'skills'),
+    }),
     // Codex CLI MCPs
     ...scanCodexTomlMcp(join(home, '.codex', 'config.toml')),
   ]

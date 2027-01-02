@@ -30,7 +30,7 @@ export function upsertCodexToml(existingToml, serverPath) {
     `args = ["${escaped}"]`,
   ].join('\n')
 
-  const sectionRe = /\[mcp_servers\.anvil_router\][\s\S]*?(?=\n\[|$)/m
+  const sectionRe = /\[mcp_servers\.anvil_router\][\s\S]*?(?=\n\[|$)/
   if (sectionRe.test(existingToml)) {
     return existingToml.replace(sectionRe, block)
   }
@@ -181,7 +181,7 @@ export function uninstallTarget(target, { home = homedir() } = {}) {
     const filePath = join(home, '.codex', 'config.toml')
     if (existsSync(filePath)) {
       const existing = readFileSync(filePath, 'utf8')
-      const next = existing.replace(/\n?\[mcp_servers\.anvil_router\][\s\S]*?(?=\n\[|$)/m, '').trimEnd()
+      const next = existing.replace(/\n?\[mcp_servers\.anvil_router\][\s\S]*?(?=\n\[|$)/, '').trimEnd()
       writeFileSync(filePath, next ? `${next}\n` : '', 'utf8')
     }
     return { target, removed: true, path: filePath }

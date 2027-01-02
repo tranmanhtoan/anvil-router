@@ -1,6 +1,7 @@
 // Orca Plugin v2 trusted-worker entry for Anvil Router.
 // Connects Anvil Router's deterministic DLP firewall, repo policy guardrails,
 // cross-model code review, shadow checkpoints, and MCP status directly to Orca.
+import { applyControl, inventory, backupConfig } from '../src/panel-controls.mjs'
 import { join } from 'node:path'
 import { shellTouchesDataDir, touchesDataDir } from '../src/config-guard.mjs'
 import { atomicWriteFileSync, getDataDir, getVersion, loadConfig, saveConfig } from '../src/config.mjs'
@@ -8,7 +9,7 @@ import { scanAndRedact, scanInboundOutput } from '../src/dlp.mjs'
 import { listCheckpoints, rewindCheckpoint } from '../src/git-safety.mjs'
 import { HealthStore } from '../src/health.mjs'
 import { evaluateCommandPolicy, evaluatePathPolicy, inspectRepoHooks, loadRepoPolicy, trustRepoHooks } from '../src/policy.mjs'
-import { computeBackendAvailability, fetchQuotaSnapshot, formatStatusLine, getInstantQuotaSnapshot, reconcileDetectedBackends } from '../src/quota.mjs'
+import { computeBackendAvailability, createQuotaAlertEvaluator, describeBackendState, fetchQuotaSnapshot, formatStatusLine, getInstantQuotaSnapshot, reconcileDetectedBackends } from '../src/quota.mjs'
 import { crossReview, getEffectiveBackends, readLedgerSummary } from '../src/router.mjs'
 
 export { shellTouchesDataDir, touchesDataDir }
@@ -218,7 +219,28 @@ export function buildWorkerSnapshot({
     const bCfg = config.backends?.[id] || effectiveBackends[id]
     const h = health.getState(id)
     const avail = availability[id] || { available: false, reason: 'unknown' }
-    const stats = ledger.byBackend?.[id] || { calls: 0, ok: 0 }
+    const stats = ledger.byBackend?.[id] || {
+      calls: 0,
+      ok: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedCostUsd: 0,
+      todayCalls: 0,
+      todayTokens: 0,
+      todayCostUsd: 0,
+    }
+    const balance = quotaSnap?.balances?.[id] || null
+    const friendly = describeBackendState({
+      id,
+      kind: bCfg.kind || 'cli',
+      enabled: bCfg.enabled !== false,
+      available: Boolean(avail.available),
+      healthState: h.state || 'healthy',
+      lastFailureClass: h.lastFailureClass || null,
+      downUntil: Number(h.downUntil) || 0,
+      balance,
+      envName: avail.envName || bCfg.apiKeyEnv || '',
+    })
     return {
       id,
       vendor: bCfg.vendor || 'custom',
@@ -227,12 +249,24 @@ export function buildWorkerSnapshot({
       available: Boolean(avail.available),
       availabilityReason: String(avail.reason || ''),
       healthState: h.state || 'healthy',
+      statusLabel: friendly.statusLabel,
+      statusTone: friendly.tone,
+      resting: friendly.resting,
+      fixHint: friendly.hint,
+      fixAction: friendly.action,
+      balance,
       successes: Number(h.successes) || 0,
       failures: Number(h.failures) || 0,
       lastFailureClass: h.lastFailureClass || null,
       downUntil: Number(h.downUntil) || 0,
       calls: Number(stats.calls) || 0,
       okCalls: Number(stats.ok) || 0,
+      inputTokens: Number(stats.inputTokens) || 0,
+      outputTokens: Number(stats.outputTokens) || 0,
+      estimatedCostUsd: Number(stats.estimatedCostUsd) || 0,
+      todayCalls: Number(stats.todayCalls) || 0,
+      todayTokens: Number(stats.todayTokens) || 0,
+      todayCostUsd: Number(stats.todayCostUsd) || 0,
     }
   })
 
@@ -259,6 +293,15 @@ export function buildWorkerSnapshot({
       allowLocalToCloudFailover: Boolean(config.allowLocalToCloudFailover),
       reserveGuard: config.reserveGuard !== false,
       reservePercent: Number(config.reservePercent) || 20,
+      controls: {
+        autoRouting: config.autoRouting?.enabled !== false,
+        cache: config.cache?.enabled !== false,
+        mcpProxy: Boolean(config.mcpProxy?.enabled),
+        autoRefresh: Boolean(config.features?.autoRefresh),
+        ideDiscovery: Boolean(config.features?.ideDiscovery),
+        liveQuota: config.features?.liveQuota !== false,
+        localProbe: Boolean(config.features?.localProbe),
+      },
       sandbox: config.sandbox || 'auto',
       features: {
         liveQuota: config.features?.liveQuota !== false,
@@ -283,6 +326,7 @@ export function buildWorkerSnapshot({
           codex: quotaSnap.codex || null,
           antigravity: quotaSnap.antigravity || null,
           local: quotaSnap.local || null,
+          balances: quotaSnap.balances || {},
         }
       : null,
     ledger: {
@@ -296,6 +340,17 @@ export function buildWorkerSnapshot({
       totalOutputTokens: ledger.totalOutputTokens,
       estimatedCostUsd: ledger.estimatedCostUsd,
       estimatedSavedCalls: ledger.estimatedSavedCalls,
+      today: ledger.today || {
+        calls: 0,
+        okCalls: 0,
+        cacheHits: 0,
+        crossReviews: 0,
+        dlpRedactions: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        estimatedCostUsd: 0,
+        estimatedSavedCalls: 0,
+      },
       recent: (ledger.recent || []).slice(0, 15).map((r) => ({
         ts: r.ts || '',
         kind: r.kind || 'delegate',
@@ -333,6 +388,10 @@ export default async function activate(orca) {
   let alerts = []
   let lastNotifyAt = 0
   let syncingSettings = false
+  const quotaAlerts = createQuotaAlertEvaluator({
+    lowQuotaPercent: loadConfig(dataDir).reservePercent || 20,
+    lowBalanceUsd: 2,
+  })
 
   async function loadAlerts() {
     try {
@@ -417,9 +476,23 @@ export default async function activate(orca) {
   async function updateStatusBar() {
     try {
       const snap = buildWorkerSnapshot({ dataDir, workspace: focusedWorkspace, alerts })
-      const enabledCount = snap.backends.filter((b) => b.enabled && b.healthState !== 'down').length
+      const enabledCount = snap.backends.filter((b) => b.enabled && b.available && b.healthState !== 'down').length
+      const restingCount = snap.backends.filter((b) => b.enabled && b.resting).length
       const totalCount = snap.backends.length
-      let text = `Anvil: ${enabledCount}/${totalCount} · ${snap.config.dlpMode}`
+      const agPools = snap.quota?.antigravity?.available && Array.isArray(snap.quota.antigravity.pools)
+        ? snap.quota.antigravity.pools
+        : []
+      const agMin = agPools.length > 0 ? Math.min(...agPools.map((p) => Number(p.remaining) || 0)) : null
+      const codexPct = snap.quota?.codex?.available && snap.quota.codex.primary
+        ? Number(snap.quota.codex.primary.remaining)
+        : null
+      const quotaTag = codexPct !== null
+        ? `Codex ${codexPct}%`
+        : agMin !== null
+          ? `AG ${agMin}%`
+          : `${enabledCount}/${totalCount}`
+
+      let text = `Anvil: ${quotaTag} · ${snap.config.dlpMode}`
       let tone = 'neutral'
       if (!snap.config.enabled) {
         text = 'Anvil: paused'
@@ -428,13 +501,18 @@ export default async function activate(orca) {
         text = `Anvil: ${alerts.length} alert${alerts.length === 1 ? '' : 's'}`
         tone = 'warning'
       } else if (snap.config.writeMode) {
-        text = `Anvil: WR · ${snap.config.dlpMode}`
+        text = `Anvil: WR · ${quotaTag}`
         tone = 'warning'
       } else if (snap.config.dlpMode === 'local-only') {
-        text = 'Anvil: local-only'
+        text = `Anvil: local-only · ${quotaTag}`
         tone = 'accent'
+      } else if (enabledCount === 0 && restingCount > 0) {
+        text = 'Anvil: resting'
+        tone = 'warning'
       } else if (enabledCount > 0) {
-        tone = 'success'
+        tone = (codexPct !== null && codexPct <= snap.config.reservePercent) || (agMin !== null && agMin <= snap.config.reservePercent)
+          ? 'warning'
+          : 'success'
       }
       await orca.host.call('statusBar.update', {
         id: 'anvil-status',
@@ -459,6 +537,7 @@ export default async function activate(orca) {
     else if (key === 'repoPolicy' && typeof value === 'boolean') patch.features = { repoPolicy: value }
     else return
 
+    backupConfig(join(dataDir, 'config.json'))
     saveConfig(patch, dataDir)
     orca.panels.post('anvil.changed', {})
     await updateStatusBar()
@@ -644,7 +723,34 @@ export default async function activate(orca) {
   })
 
   // Panel RPC handlers
+  orca.panels.handle('anvil.inventory', async () => inventory(dataDir))
+  orca.panels.handle('anvil.control', async input => {
+    applyControl(input, dataDir)
+    const snap = buildWorkerSnapshot({ dataDir, workspace: focusedWorkspace, alerts })
+    orca.panels.post('anvil.changed', {})
+    void updateStatusBar()
+    return snap
+  })
+
+  let probing = false
+  let lastProbe = 0
+  function probeIfNeeded() {
+    const cfg = loadConfig(dataDir)
+    if (probing || Date.now() - lastProbe < 60000 || !cfg.features?.liveQuota) return
+    if (!cfg.features.localProbe && !getInstantQuotaSnapshot(dataDir).stale) return
+    probing = true
+    lastProbe = Date.now()
+    void fetchQuotaSnapshot(cfg.backends.local || {}, {
+      dataDir, probeLocal: Boolean(cfg.features.localProbe), backends: getEffectiveBackends(cfg),
+    }).then(() => orca.panels.post('anvil.changed', {})).catch(() => {}).finally(() => { probing = false })
+  }
+  const timer = setInterval(() => {
+    if (loadConfig(dataDir).features?.autoRefresh) orca.panels.post('anvil.changed', {})
+  }, 120000)
+  timer.unref?.()
+
   orca.panels.handle('anvil.snapshot', async () => {
+    probeIfNeeded()
     await refreshWorkspaces()
     const snap = buildWorkerSnapshot({ dataDir, workspace: focusedWorkspace, alerts })
     void updateStatusBar()
@@ -654,13 +760,27 @@ export default async function activate(orca) {
   orca.panels.handle('anvil.refresh', async () => {
     await refreshWorkspaces()
     const cfg = loadConfig(dataDir)
+    const effectiveBackends = getEffectiveBackends(cfg)
+    quotaAlerts.setThresholds({ lowQuotaPercent: cfg.reservePercent || 20 })
     let quota = null
     try {
       quota = await fetchQuotaSnapshot(cfg.backends?.local || {}, {
         force: true,
         dataDir,
         probeLocal: true,
+        backends: effectiveBackends,
       })
+      const fired = quotaAlerts.evaluate(quota)
+      for (const a of fired) {
+        try {
+          await orca.host.call('notifications.show', {
+            title: a.kind === 'low_balance' ? 'Anvil Router — Low Balance' : 'Anvil Router — Low Quota',
+            body: a.message,
+          })
+        } catch {
+          // notifications capability might be denied
+        }
+      }
     } catch {
       // non-fatal
     }
@@ -676,18 +796,9 @@ export default async function activate(orca) {
 
     if (key.startsWith('backend:')) {
       const backendId = key.slice('backend:'.length)
-      const cfg = loadConfig(dataDir)
-      if (cfg.backends?.[backendId]) {
-        const enabled = Boolean(value)
-        saveConfig(
-          {
-            backends: { [backendId]: { enabled } },
-            manualBackends: { [backendId]: enabled },
-          },
-          dataDir,
-        )
-      }
+      applyControl({ action: 'backend', id: backendId, value }, dataDir)
     } else if (key === 'repoPolicy') {
+      backupConfig(join(dataDir, 'config.json'))
       saveConfig({ features: { repoPolicy: Boolean(value) } }, dataDir)
       syncingSettings = true
       try {

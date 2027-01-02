@@ -255,16 +255,47 @@ async function runAnthropicApi({ baseUrl, apiKey, model, prompt, systemPrompt, t
   }
 }
 
+const BLOCKED_OVERRIDE_ENV_RE = /^(?:PATH|LD_.*|DYLD_.*|NODE_OPTIONS|BASH_ENV|ENV|IFS|SHELLOPTS|PYTHONPATH|PYTHONSTARTUP|RUBYOPT|PERL5OPT)$/i
+
+function mergeBackendEnv(extraEnv) {
+  const base = augmentedEnv()
+  if (!extraEnv || typeof extraEnv !== 'object' || Array.isArray(extraEnv)) return base
+  const out = { ...base }
+  for (const [k, v] of Object.entries(extraEnv)) {
+    if (
+      typeof k === 'string' &&
+      /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) &&
+      !BLOCKED_OVERRIDE_ENV_RE.test(k) &&
+      typeof v === 'string'
+    ) {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+function collectProfileWriteDirs(extraEnv, defaults = []) {
+  const dirs = [...defaults]
+  if (extraEnv && typeof extraEnv === 'object') {
+    for (const key of ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'GEMINI_CLI_HOME']) {
+      if (typeof extraEnv[key] === 'string' && extraEnv[key].trim()) {
+        dirs.push(extraEnv[key].trim())
+      }
+    }
+  }
+  return [...new Set(dirs)].filter((d) => d && existsSync(d))
+}
+
 export async function executeBackend(backendId, backendCfg, { prompt, systemPrompt, tier = 'medium', cwd, writeMode = false, timeoutMs = 120000, sandboxMode = 'auto' }) {
   const fullPrompt = systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt
   const tierModel = backendCfg?.models?.[tier] || backendCfg?.model || ''
+  const cliEnv = mergeBackendEnv(backendCfg?.env)
 
   if (backendId === 'codex') {
     const args = ['exec', '--skip-git-repo-check', '--config', 'approval_policy="never"', '-s', writeMode ? 'workspace-write' : 'read-only']
     if (tierModel) args.push('-m', tierModel)
     args.push('-')
-    const codexDir = join(homedir(), '.codex')
-    const extraWriteDirs = existsSync(codexDir) ? [codexDir] : []
+    const extraWriteDirs = collectProfileWriteDirs(backendCfg?.env, [join(homedir(), '.codex')])
     const wrapped = wrapCommandWithSandbox(backendCfg.command || 'codex', args, {
       cwd,
       writeMode,
@@ -276,6 +307,7 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
       cwd,
       stdinText: fullPrompt,
       timeoutMs,
+      env: cliEnv,
     })
     return {
       ok: res.ok,
@@ -294,8 +326,7 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
     if (!writeMode) {
       args.push('--permission-mode', 'plan')
     }
-    const claudeDir = join(homedir(), '.claude')
-    const extraWriteDirs = existsSync(claudeDir) ? [claudeDir] : []
+    const extraWriteDirs = collectProfileWriteDirs(backendCfg?.env, [join(homedir(), '.claude')])
     const wrapped = wrapCommandWithSandbox(backendCfg.command || 'claude', args, {
       cwd,
       writeMode,
@@ -307,6 +338,7 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
       cwd,
       stdinText: fullPrompt,
       timeoutMs,
+      env: cliEnv,
     })
     return {
       ok: res.ok,
@@ -323,12 +355,12 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
     const args = ['run']
     if (tierModel) args.push('-m', tierModel)
     if (writeMode) args.push('--auto')
-    const opencodeWriteDirs = [
+    const opencodeWriteDirs = collectProfileWriteDirs(backendCfg?.env, [
       join(homedir(), '.local', 'share', 'opencode'),
       join(homedir(), '.local', 'state', 'opencode'),
       join(homedir(), '.config', 'opencode'),
       join(homedir(), '.cache', 'opencode'),
-    ].filter((d) => existsSync(d))
+    ])
     const wrapped = wrapCommandWithSandbox(backendCfg.command || 'opencode', args, {
       cwd,
       writeMode,
@@ -340,6 +372,7 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
       cwd,
       stdinText: fullPrompt,
       timeoutMs,
+      env: cliEnv,
     })
     return {
       ok: res.ok,
@@ -456,16 +489,19 @@ export async function executeBackend(backendId, backendCfg, { prompt, systemProm
 
   if (backendCfg?.kind === 'cli' && backendCfg.command) {
     const args = Array.isArray(backendCfg.args) ? backendCfg.args : []
+    const extraWriteDirs = collectProfileWriteDirs(backendCfg?.env)
     const wrapped = wrapCommandWithSandbox(backendCfg.command, args, {
       cwd,
       writeMode,
       allowNetwork: backendCfg.vendor !== 'local',
       sandboxMode,
+      extraWriteDirs,
     })
     const res = await spawnWithStdin(wrapped.cmd, wrapped.args, {
       cwd,
       stdinText: fullPrompt,
       timeoutMs,
+      env: cliEnv,
     })
     return {
       ok: res.ok,

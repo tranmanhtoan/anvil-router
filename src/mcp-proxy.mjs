@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { atomicWriteFileSync, getDataDir, loadConfig, saveConfig } from './config.mjs'
+import { atomicWriteFileSync, getVersion, getDataDir, loadConfig, saveConfig } from './config.mjs'
 import { discoverInstalledExtensions } from './ide-discovery.mjs'
 
 const MANIFEST_REL_PATH = join('cache', 'mcp-manifests.json')
@@ -226,6 +226,7 @@ export class LazyMcpPool {
   _touch(serverId, entry) {
     entry.lastUsedAt = Date.now()
     if (entry.timer) clearTimeout(entry.timer)
+    if (entry.pending.size || this.active.get(serverId) !== entry) return
     const timer = setTimeout(() => {
       this._killServer(serverId, 'idle timeout')
     }, this.idleTtlMs)
@@ -289,6 +290,7 @@ export class LazyMcpPool {
       if (typeof timer.unref === 'function') timer.unref()
 
       entry.pending.set(id, { resolve, reject, timer })
+      this._touch(serverId, entry)
       try {
         this._sendRaw(entry, { jsonrpc: '2.0', id, method, params })
       } catch (err) {
@@ -296,7 +298,7 @@ export class LazyMcpPool {
         entry.pending.delete(id)
         reject(err)
       }
-    })
+    }).finally(() => this._touch(serverId, entry))
   }
 
   async _ensureServer(serverId, serverCfg) {
@@ -370,7 +372,7 @@ export class LazyMcpPool {
         await this._rpc(serverId, entry, 'initialize', {
           protocolVersion: DEFAULT_PROTOCOL_VERSION,
           capabilities: {},
-          clientInfo: { name: 'anvil-router-proxy', version: '1.0.0' },
+          clientInfo: { name: 'anvil-router-proxy', version: getVersion() },
         })
         this._sendRaw(entry, { jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
       } catch (err) {

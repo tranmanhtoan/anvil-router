@@ -175,7 +175,7 @@ function buildSkillMarkdown(plugin) {
 function safeMove(src, dest) {
   if (!existsSync(src)) return false
   mkdirSync(dirname(dest), { recursive: true })
-  if (existsSync(dest)) rmSync(dest, { recursive: true, force: true })
+  if (existsSync(dest)) throw new Error('Destination already exists. Both copies were preserved.')
   renameSync(src, dest)
   return true
 }

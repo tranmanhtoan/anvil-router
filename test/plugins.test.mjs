@@ -229,7 +229,7 @@ test('backend plugin integrates with routingOrder and runWithFailover (respectin
 test('client capabilities never authorize plugin mutations', async () => {
   await handleRpcRequest({ id: 1, method: 'initialize', params: { clientInfo: { name: 'antigravity' }, capabilities: { ui: {} } } })
   const list = await handleRpcRequest({ id: 2, method: 'tools/list' })
-  assert.ok(!list.result.tools.some(t => t.name === 'anvil_router_app_action'))
+  assert.ok(!list.result.tools.some(t => ['anvil_router_app_action','anvil_confirm_change'].includes(t.name)))
   for (const action of ['add_plugin', 'update_plugin', 'toggle_plugin', 'disable_plugin', 'enable_plugin', 'remove_plugin']) {
     const result = await handleRpcRequest({
       id: 3, method: 'tools/call', params: { name: 'anvil_router_app_action', arguments: { action } },

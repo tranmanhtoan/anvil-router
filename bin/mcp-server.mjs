@@ -9,11 +9,11 @@ import { getDataDir, getVersion, loadConfig } from '../src/config.mjs'
 import { scanAndRedact, scanInboundOutput } from '../src/dlp.mjs'
 import { rewindCheckpoint } from '../src/git-safety.mjs'
 import { HealthStore } from '../src/health.mjs'
-import { discoverInstalledExtensions } from '../src/ide-discovery.mjs'
-import { getInstallStatus } from '../src/installers.mjs'
+import { inventory } from '../src/panel-controls.mjs'
+import { requestControl } from '../src/panel-approval.mjs'
 import { describeTool, LazyMcpPool, searchTools } from '../src/mcp-proxy.mjs'
-import { getBackendPluginsMap, listPlugins } from '../src/plugins.mjs'
-import { computeBackendAvailability, fetchQuotaSnapshot, formatStatusLine, getInstantQuotaSnapshot } from '../src/quota.mjs'
+import { getBackendPluginsMap } from '../src/plugins.mjs'
+import { computeBackendAvailability, describeBackendState, fetchQuotaSnapshot, formatStatusLine, getInstantQuotaSnapshot } from '../src/quota.mjs'
 import { crossReview, readLedgerSummary, runWithFailover, sidekickFanout } from '../src/router.mjs'
 import { completeTask, createTask, failTask, getTask, listTasks } from '../src/tasks.mjs'
 
@@ -22,9 +22,10 @@ const PROJECT_ROOT = resolve(HERE, '..')
 const APP_URI = 'ui://anvil-router/panel.html'
 const APP_HTML_PATH = join(HERE, '..', 'app', 'panel.html')
 
-const MCP_APP_TOOL_NAMES = new Set(['open_anvil_router'])
+const MCP_APP_TOOL_NAMES = new Set(['open_anvil_router', 'anvil_confirm_change'])
 const MCP_PROXY_TOOL_NAMES = new Set(['search_tools', 'describe_tool', 'call_tool'])
-let isMcpAppEnabled = process.argv.includes('--mcp-app') || process.env.ANVIL_MCP_APP === '1'
+const explicitApp = process.argv.includes('--mcp-app') || process.env.ANVIL_MCP_APP === '1'
+let isMcpAppEnabled = explicitApp
 let _proxyPool = null
 
 function getProxyPool(dataDir = getDataDir()) {
@@ -49,21 +50,6 @@ function detectMcpAppFromInit(params) {
   if (params.capabilities?.ui) return true
   if (typeof params.clientInfo?.name === 'string' && /antigravity/i.test(params.clientInfo.name)) return true
   return false
-}
-
-const ALLOWED_FEATURES = new Set(['liveQuota', 'localProbe', 'ideDiscovery', 'autoRefresh', 'gitSafety', 'repoPolicy'])
-let _extCache = null
-let _extCacheAt = 0
-const EXT_CACHE_TTL_MS = 60_000
-
-function getCachedInstalledExtensions(force = false) {
-  const now = Date.now()
-  if (!force && _extCache && now - _extCacheAt < EXT_CACHE_TTL_MS) {
-    return _extCache
-  }
-  _extCache = discoverInstalledExtensions()
-  _extCacheAt = now
-  return _extCache
 }
 
 async function getLiveQuotaIfNeeded(cfg, dataDir = getDataDir()) {
@@ -94,7 +80,7 @@ function readRecentSessions(dataDir) {
 
 async function buildSnapshot(
   notice = '',
-  { forceQuota = false, includeExtensions = false, includePlugins = false, forceExtensions = false, instant = true } = {},
+  { forceQuota = false, includeExtensions = false, instant = true } = {},
 ) {
   const dataDir = getDataDir()
   const config = loadConfig(dataDir)
@@ -109,12 +95,14 @@ async function buildSnapshot(
       force: true,
       dataDir,
       probeLocal: Boolean(features.localProbe || forceQuota),
+      backends: effectiveBackends,
     })
   } else if (!instant && features.liveQuota !== false) {
     quota = await fetchQuotaSnapshot(config.backends?.local || {}, {
       force: false,
       dataDir,
       probeLocal: Boolean(features.localProbe),
+      backends: effectiveBackends,
     })
   } else {
     const res = getInstantQuotaSnapshot(dataDir)
@@ -125,6 +113,7 @@ async function buildSnapshot(
         force: false,
         dataDir,
         probeLocal: Boolean(features.localProbe),
+        backends: effectiveBackends,
       }).catch(() => {})
     }
   }
@@ -132,27 +121,45 @@ async function buildSnapshot(
   const availability = computeBackendAvailability({ config, quota, backends: effectiveBackends })
   const backendIds = Object.keys(effectiveBackends)
   const health = healthStore.snapshot(backendIds)
+  const backendStates = {}
+  for (const id of backendIds) {
+    const bCfg = config.backends?.[id] || effectiveBackends[id] || {}
+    const h = healthStore.getState(id)
+    const avail = availability[id] || { available: false, reason: 'unknown' }
+    backendStates[id] = describeBackendState({
+      id,
+      kind: bCfg.kind || 'cli',
+      enabled: bCfg.enabled !== false,
+      available: Boolean(avail.available),
+      healthState: h.state || 'healthy',
+      lastFailureClass: h.lastFailureClass || null,
+      downUntil: Number(h.downUntil) || 0,
+      balance: quota?.balances?.[id] || null,
+      envName: avail.envName || bCfg.apiKeyEnv || '',
+    })
+  }
 
   const shouldLoadExt = includeExtensions || Boolean(features.ideDiscovery)
-  const plugins = includePlugins || shouldLoadExt ? listPlugins(dataDir) : null
-  const ideStatus = shouldLoadExt ? getInstallStatus() : null
-  const installedExtensions = shouldLoadExt ? getCachedInstalledExtensions(forceExtensions) : null
-
   return {
     notice,
     statusLine: formatStatusLine({ config, quota, health }),
-    config,
-    backends: effectiveBackends,
+    config: {
+      ...Object.fromEntries(['enabled','writeMode','priorityMode','reserveGuard','reservePercent','dlpMode','sandbox',
+        'language','routingOrder','features'].map(k => [k, config[k]])),
+      autoRouting: { enabled: config.autoRouting?.enabled !== false },
+      cache: { enabled: config.cache?.enabled !== false },
+      mcpProxy: { enabled: Boolean(config.mcpProxy?.enabled) },
+    },
+    backends: Object.fromEntries(Object.entries(effectiveBackends).map(([id, { name, enabled, kind, vendor, apiKeyEnv }]) =>
+      [id, { name, enabled, kind, vendor, apiKeyEnv }])),
     availability,
-    plugins,
-    pluginsLoaded: plugins !== null,
+    backendStates,
+    ...(shouldLoadExt ? inventory(dataDir) : { extensionsLoaded: false }),
     health,
     quota,
     quotaStale,
     sessions: readRecentSessions(dataDir),
-    ideStatus,
-    installedExtensions,
-    extensionsLoaded: shouldLoadExt,
+
     ledger: readLedgerSummary(dataDir),
   }
 }
@@ -366,10 +373,16 @@ const TOOLS = [
   {
     name: 'open_anvil_router',
     title: 'Anvil Router',
-    description: 'View read-only Anvil Router status and backend health.',
+    description: 'View Anvil Router status, backend health and optional IDE inventory.',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        includeExtensions: { type: 'boolean' },
+        forceQuota: {
+          type: 'boolean',
+          description: 'Optional: force a fresh live quota and balance probe.',
+        },
+      },
     },
     _meta: {
       ui: { resourceUri: APP_URI },
@@ -378,6 +391,18 @@ const TOOLS = [
           { type: 'aux_pane', title: 'Anvil Router' },
           { type: 'global', title: 'Anvil Router' },
         ],
+      },
+    },
+  },
+  {
+    name: 'anvil_confirm_change',
+    description: 'Request native user confirmation for one Anvil Router panel change.',
+    _meta: { ui: { visibility: ['app'] } },
+    inputSchema: {
+      type: 'object', required: ['action', 'id'], additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['setting','backend','promote','reset','extension','catalog','add','ide'] },
+        id: { type: 'string' }, value: { type: ['string','boolean'] }, plugin: { type: 'object' },
       },
     },
   },
@@ -442,6 +467,7 @@ export async function handleRpcRequest(req) {
   if (method === 'tools/list') {
     const proxyEnabled = Boolean(loadConfig(getDataDir()).mcpProxy?.enabled)
     const tools = TOOLS.filter((t) => {
+      if (!explicitApp && t.name === 'anvil_confirm_change') return false
       if (!isMcpAppEnabled && MCP_APP_TOOL_NAMES.has(t.name)) return false
       if (!proxyEnabled && MCP_PROXY_TOOL_NAMES.has(t.name)) return false
       return true
@@ -756,8 +782,14 @@ export async function handleRpcRequest(req) {
       }
     }
 
+    if (name === 'anvil_confirm_change') {
+      if (!explicitApp) return { jsonrpc: '2.0', id, error: { code: -32601, message: 'Explicit MCP App mode required' } }
+      await requestControl(args)
+      return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'Applied' }] } }
+    }
+
     if (name === 'open_anvil_router') {
-      const snap = await buildSnapshot()
+      const snap = await buildSnapshot('', { forceQuota: Boolean(args.forceQuota), includeExtensions: args.includeExtensions === true })
       return {
         jsonrpc: '2.0',
         id,

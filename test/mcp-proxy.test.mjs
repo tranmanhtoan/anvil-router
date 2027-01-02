@@ -45,6 +45,7 @@ rl.on('line', (line) => {
   const msg = JSON.parse(line);
   if (msg.id === undefined) return;
   if (msg.method === 'initialize') {
+    if (process.env.ANVIL_TEST_SLOW_INIT) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
     process.stdout.write(JSON.stringify({
       jsonrpc: '2.0',
       id: msg.id,
@@ -155,7 +156,7 @@ test('LazyMcpPool reaps idle child processes after idleTtlMs', async () => {
 
   try {
     assert.deepEqual(pool.getActiveServerIds(), [])
-    const res = await pool.callTool('mock', 'query_db', { sql: 'SELECT 1' }, MOCK_SERVER_CFG)
+    const res = await pool.callTool('mock', 'query_db', { sql: 'SELECT 1' }, { ...MOCK_SERVER_CFG, env: { ANVIL_TEST_SLOW_INIT: '1' } })
     assert.equal(JSON.parse(res.content[0].text).tool, 'query_db')
     assert.deepEqual(pool.getActiveServerIds(), ['mock'])
 

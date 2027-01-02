@@ -184,7 +184,18 @@ export function appendLedger(entry, dataDir = getDataDir()) {
   }
 }
 
-export function readLedgerSummary(dataDir = getDataDir(), limit = 200) {
+export function readLedgerSummary(dataDir = getDataDir(), limit = 200, now = Date.now()) {
+  const emptyToday = {
+    calls: 0,
+    okCalls: 0,
+    cacheHits: 0,
+    crossReviews: 0,
+    dlpRedactions: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    estimatedCostUsd: 0,
+    estimatedSavedCalls: 0,
+  }
   const empty = {
     totalCalls: 0,
     okCalls: 0,
@@ -196,6 +207,7 @@ export function readLedgerSummary(dataDir = getDataDir(), limit = 200) {
     totalOutputTokens: 0,
     estimatedCostUsd: 0,
     estimatedSavedCalls: 0,
+    today: { ...emptyToday },
     byBackend: {},
     recent: [],
   }
@@ -205,7 +217,12 @@ export function readLedgerSummary(dataDir = getDataDir(), limit = 200) {
   }
   const lines = readFileSync(ledgerPath, 'utf8').trim().split('\n').filter(Boolean)
   const slice = lines.slice(-limit)
-  const summary = { ...empty, byBackend: {}, recent: [] }
+  const summary = { ...empty, today: { ...emptyToday }, byBackend: {}, recent: [] }
+
+  const dayStart = new Date(now)
+  dayStart.setHours(0, 0, 0, 0)
+  const dayStartMs = dayStart.getTime()
+  const dayEndMs = dayStartMs + 24 * 60 * 60 * 1000
 
   for (const line of slice) {
     let row
@@ -214,33 +231,78 @@ export function readLedgerSummary(dataDir = getDataDir(), limit = 200) {
     } catch {
       continue
     }
+    const rowTs = row.ts ? Date.parse(row.ts) : NaN
+    const isToday = Number.isFinite(rowTs) && rowTs >= dayStartMs && rowTs < dayEndMs
+
     summary.totalCalls += 1
-    if (row.ok) summary.okCalls += 1
-    if (row.secretCount > 0) summary.dlpRedactions += row.secretCount
+    if (isToday) summary.today.calls += 1
+    if (row.ok) {
+      summary.okCalls += 1
+      if (isToday) summary.today.okCalls += 1
+    }
+    if (row.secretCount > 0) {
+      summary.dlpRedactions += row.secretCount
+      if (isToday) summary.today.dlpRedactions += row.secretCount
+    }
     if (row.dlpAction === 'block') summary.dlpBlocks += 1
-    if (row.kind === 'cross_review') summary.crossReviews += 1
+    if (row.kind === 'cross_review') {
+      summary.crossReviews += 1
+      if (isToday) summary.today.crossReviews += 1
+    }
     const isCacheHit = Boolean(row.cachedHit || row.cached)
+    let saved = 0
     if (isCacheHit) {
       summary.cacheHits += 1
-      summary.estimatedSavedCalls += 1
+      saved = 1
+      if (isToday) summary.today.cacheHits += 1
     } else if (row.ok && (row.backend === 'local' || row.vendor === 'local')) {
-      summary.estimatedSavedCalls += 1
+      saved = 1
     }
-    if (row.usage && typeof row.usage === 'object') {
-      summary.totalInputTokens += Number(row.usage.input) || 0
-      summary.totalOutputTokens += Number(row.usage.output) || 0
+    summary.estimatedSavedCalls += saved
+    if (isToday) summary.today.estimatedSavedCalls += saved
+
+    const inTok = row.usage && typeof row.usage === 'object' ? (Number(row.usage.input) || 0) : 0
+    const outTok = row.usage && typeof row.usage === 'object' ? (Number(row.usage.output) || 0) : 0
+    summary.totalInputTokens += inTok
+    summary.totalOutputTokens += outTok
+    if (isToday) {
+      summary.today.inputTokens += inTok
+      summary.today.outputTokens += outTok
     }
-    if (typeof row.estimatedCostUsd === 'number' && Number.isFinite(row.estimatedCostUsd)) {
-      summary.estimatedCostUsd += row.estimatedCostUsd
-    }
+
+    const rowCost = typeof row.estimatedCostUsd === 'number' && Number.isFinite(row.estimatedCostUsd) ? row.estimatedCostUsd : 0
+    summary.estimatedCostUsd += rowCost
+    if (isToday) summary.today.estimatedCostUsd += rowCost
+
     if (row.backend) {
-      if (!summary.byBackend[row.backend]) summary.byBackend[row.backend] = { calls: 0, ok: 0 }
-      summary.byBackend[row.backend].calls += 1
-      if (row.ok) summary.byBackend[row.backend].ok += 1
+      if (!summary.byBackend[row.backend]) {
+        summary.byBackend[row.backend] = {
+          calls: 0,
+          ok: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          estimatedCostUsd: 0,
+          todayCalls: 0,
+          todayTokens: 0,
+          todayCostUsd: 0,
+        }
+      }
+      const bStat = summary.byBackend[row.backend]
+      bStat.calls += 1
+      if (row.ok) bStat.ok += 1
+      bStat.inputTokens += inTok
+      bStat.outputTokens += outTok
+      bStat.estimatedCostUsd = Number((bStat.estimatedCostUsd + rowCost).toFixed(6))
+      if (isToday) {
+        bStat.todayCalls += 1
+        bStat.todayTokens += inTok + outTok
+        bStat.todayCostUsd = Number((bStat.todayCostUsd + rowCost).toFixed(6))
+      }
     }
     summary.recent.push(row)
   }
   summary.estimatedCostUsd = Number(summary.estimatedCostUsd.toFixed(6))
+  summary.today.estimatedCostUsd = Number(summary.today.estimatedCostUsd.toFixed(6))
   summary.recent = summary.recent.slice(-15).reverse()
   return summary
 }
